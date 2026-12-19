@@ -54,29 +54,34 @@ def mean_prediction_error(true_mixture, predicted_mixture):
     return prediction_errors(true_mixture, predicted_mixture).mean()
 
 
-def knn_prediction_permutation_test(dist_matrix, mixture_matrix, k, n_permutations=200, seed=42):
+def knn_prediction_permutation_test(dist_matrix, mixture_matrix, k, n_permutations=10_000, seed=42):
     '''
     Test whether points close together in `dist_matrix` actually have
-    more similar `mixture_matrix` rows than chance - not by collapsing
-    everything to a single mean prediction error and comparing THAT
-    against a null of means (which hides whether the effect holds
-    consistently across cells, or is driven by just a few), but by
-    comparing the FULL distribution of real per-cell prediction errors
-    against a null distribution of individual per-cell errors, via a
-    one-sided Mann-Whitney U test (are real errors stochastically
-    SMALLER than null errors).
-
-    The null is still built by permutation, the same mechanism as
-    before: randomly reassign which mixture belongs to which point,
+    more similar `mixture_matrix` rows than chance, via a permutation
+    test: randomly reassign which mixture belongs to which point,
     breaking any real link between distance and mixture, while leaving
     the neighbor graph itself (computed once from the REAL distances,
     reused for every permutation - morphology never changes, only which
     label sits where) and the actual set of mixture values exactly as
-    they are. What changed is that each permutation now contributes its
-    own n individual per-point errors to the null, not just their mean -
-    so far fewer permutations are needed than before (previously 10,000,
-    since each one only contributed ONE number to the null; a few
-    hundred is plenty now, since each one contributes n).
+    they are.
+
+    The p-value compares exactly ONE real summary statistic (the mean
+    observed error) against many null summary statistics of the
+    identical kind (one mean per permutation) - this is what makes it a
+    textbook-valid permutation test, with no independence assumption to
+    violate. An earlier version of this function instead ran a
+    Mann-Whitney U test between the n individual real per-cell errors
+    and the pooled n_permutations*n individual null errors, meant to
+    show whether the effect holds broadly across cells rather than
+    being driven by a few - but per-cell errors aren't independent of
+    each other (overlapping KNN neighborhoods correlate them), which
+    Mann-Whitney assumes they are. That inflated significance: a
+    simulation under a TRUE null (fates assigned at random, so no real
+    effect at all) rejected at p<0.05 far more than the nominal 5% of
+    the time. The individual per-cell errors are still returned (as
+    null_errors/observed_errors) so a caller can still plot the full
+    distributions for a descriptive look at whether the effect holds
+    broadly - just not use them for the p-value itself.
 
     Inputs:
         dist_matrix:     (n, n) morphological distance matrix (e.g. CAJAL
@@ -85,18 +90,25 @@ def knn_prediction_permutation_test(dist_matrix, mixture_matrix, k, n_permutatio
                          representation for anything quantitative
         mixture_matrix:  (n, n_categories) each point's own fate mixture
         k:               number of nearest neighbors to average
-        n_permutations:  number of random label reassignments pooled
-                         into the null distribution (each contributes n
-                         individual errors)
+        n_permutations:  number of random label reassignments - each
+                         contributes one mean to the null (so this is
+                         also what sets the p-value's resolution: the
+                         smallest nonzero p-value possible is
+                         1/(n_permutations+1))
         seed:            RNG seed, for reproducibility
     Outputs:
         observed_errors: (n,) real per-point prediction errors
         null_errors:     (n_permutations * n,) pooled per-point errors
-                         across every random reassignment
-        p_value:         one-sided Mann-Whitney U p-value (alternative=
-                         'less') - small means real morphology predicts
-                         fate with consistently lower error than a
-                         random reassignment typically manages
+                         across every random reassignment - for a
+                         descriptive/visual look only (plot_permutation_test),
+                         NOT what the p-value is computed from
+        null_means:      (n_permutations,) each permutation's own MEAN
+                         error - this is what the p-value is actually
+                         computed from
+        p_value:         one-sided permutation p-value (are real errors'
+                         mean smaller than a random reassignment's mean
+                         typically manages): (1 + #{null_means <=
+                         observed mean}) / (1 + n_permutations)
         predicted:       (n, n_categories) the real (unpermuted) KNN
                          predictions
     '''
@@ -104,16 +116,20 @@ def knn_prediction_permutation_test(dist_matrix, mixture_matrix, k, n_permutatio
 
     predicted = knn_predict_mixture(neighbor_idx, mixture_matrix)
     observed_errors = prediction_errors(mixture_matrix, predicted)
+    observed_mean = observed_errors.mean()
 
     rng = np.random.default_rng(seed)
     n = mixture_matrix.shape[0]
     null_errors = np.empty(n_permutations * n)
+    null_means = np.empty(n_permutations)
     for i in range(n_permutations):
         shuffled = mixture_matrix[rng.permutation(n)]
-        null_errors[i * n:(i + 1) * n] = prediction_errors(shuffled, knn_predict_mixture(neighbor_idx, shuffled))
+        perm_errors = prediction_errors(shuffled, knn_predict_mixture(neighbor_idx, shuffled))
+        null_errors[i * n:(i + 1) * n] = perm_errors
+        null_means[i] = perm_errors.mean()
 
-    p_value = mannwhitneyu(observed_errors, null_errors, alternative='less').pvalue
-    return observed_errors, null_errors, p_value, predicted
+    p_value = (1 + np.sum(null_means <= observed_mean)) / (1 + n_permutations)
+    return observed_errors, null_errors, null_means, p_value, predicted
 
 
 def plot_permutation_test(observed_errors, null_errors, p_value, title=None):

@@ -80,12 +80,17 @@ def test_permutation_test_finds_strong_morphology_fate_relationship_when_one_exi
         np.tile([0.0, 1.0], (n_per_cluster, 1)),
     ])
 
-    observed_errors, null_errors, p_value, predicted = knn_prediction_permutation_test(
-        dist, mixture, k=5, n_permutations=50, seed=0,
+    # n_permutations=500 here (not the default 10,000) just to keep this
+    # test fast - but still enough to resolve a p-value well below 0.01
+    # (the smallest representable p-value is 1/(n_permutations+1), so 50
+    # permutations couldn't ever show p < 0.01 regardless of effect size)
+    observed_errors, null_errors, null_means, p_value, predicted = knn_prediction_permutation_test(
+        dist, mixture, k=5, n_permutations=500, seed=0,
     )
 
     assert observed_errors.shape == (2 * n_per_cluster,)
-    assert null_errors.shape == (50 * 2 * n_per_cluster,)
+    assert null_errors.shape == (500 * 2 * n_per_cluster,)
+    assert null_means.shape == (500,)
     assert observed_errors.mean() < 0.05, \
         f"expected near-perfect prediction (well-separated clusters), got mean error={observed_errors.mean()}"
     assert p_value < 0.01, f"expected a small p-value (real morphology clearly predicts fate here), got {p_value}"
@@ -104,13 +109,49 @@ def test_permutation_test_finds_no_relationship_when_fate_is_random():
     dist = np.linalg.norm(points[:, None, :] - points[None, :, :], axis=2)
     mixture = rng.dirichlet([1, 1], size=n)
 
-    observed_errors, null_errors, p_value, predicted = knn_prediction_permutation_test(
+    observed_errors, null_errors, null_means, p_value, predicted = knn_prediction_permutation_test(
         dist, mixture, k=5, n_permutations=50, seed=1,
     )
 
     assert p_value > 0.05, f"expected no significant relationship for random fate assignment, got p={p_value}"
 
     print("PASS: the permutation test correctly finds no relationship when fate is assigned at random")
+
+
+def test_permutation_test_p_value_is_calibrated_under_a_true_null():
+    # regression test: an EARLIER version of this function ran a
+    # Mann-Whitney U test between individual (correlated) per-cell
+    # errors instead of comparing one mean against many null means -
+    # that silently miscalibrated the p-value (an audit found it could
+    # go either direction depending on the data's correlation structure).
+    # Here, under a genuinely true null (fate assigned independently of
+    # position) repeated many times, the fraction of trials with
+    # p < 0.05 should land close to the nominal 5% - not far above
+    # (anti-conservative/inflated significance) or far below
+    # (overly conservative, underpowered).
+    rng = np.random.default_rng(2)
+    n = 60
+    n_trials = 300
+    rejections = 0
+    for trial in range(n_trials):
+        points = rng.normal(0, 1, (n, 2))
+        dist = np.linalg.norm(points[:, None, :] - points[None, :, :], axis=2)
+        mixture = rng.dirichlet([1, 1], size=n)   # assigned independently of position - no real effect
+
+        _, _, _, p_value, _ = knn_prediction_permutation_test(
+            dist, mixture, k=5, n_permutations=200, seed=trial,
+        )
+        if p_value < 0.05:
+            rejections += 1
+
+    false_positive_rate = rejections / n_trials
+    assert 0.01 < false_positive_rate < 0.12, (
+        f"expected a false-positive rate near the nominal 5% under a true null, got "
+        f"{false_positive_rate:.3f} ({rejections}/{n_trials}) - either anti-conservative "
+        f"(too high) or overly conservative/underpowered (too low)"
+    )
+    print(f"PASS: p-value is reasonably calibrated under a true null "
+          f"(false-positive rate {false_positive_rate:.3f} over {n_trials} trials, nominal 0.05)")
 
 
 def test_plot_permutation_test_runs_without_error():
@@ -197,6 +238,7 @@ if __name__ == '__main__':
     test_mean_prediction_error_is_zero_for_a_perfect_prediction()
     test_permutation_test_finds_strong_morphology_fate_relationship_when_one_exists()
     test_permutation_test_finds_no_relationship_when_fate_is_random()
+    test_permutation_test_p_value_is_calibrated_under_a_true_null()
     test_plot_permutation_test_runs_without_error()
     test_plot_permutation_test_sets_the_given_title()
     test_plot_permutation_test_handles_a_p_value_of_exactly_zero()
