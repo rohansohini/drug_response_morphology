@@ -106,21 +106,87 @@ def test_cousins_require_both_parents_to_have_divided():
     print("PASS: no cousin pairs are produced unless BOTH parents went on to divide")
 
 
-def test_pred_node_id_zero_mid_tree_folds_into_the_same_root_segment():
-    # a tracking gap: the row at frame 3 has pred_node_id=0 (not really a
-    # new root, just an unresolved link) - per this module's reference
-    # implementation, it's folded into the SAME root segment rather than
-    # treated as a disconnected second root
+def test_pred_node_id_zero_mid_tree_starts_its_own_new_segment():
+    # a tracking gap: the row at frame 3 has pred_node_id=0 - it gets its
+    # own fresh segment, NOT folded into the root (regression test: this
+    # used to be folded into the root, which was harmless here - this
+    # gap row never divides again - but see the next test for the case
+    # where it does)
     df = make_df([
         (1, 1, 1, 0, 1),
         (1, 2, 2, 1, 1),
-        (1, 3, 3, 0, 1),   # gap: pred_node_id reset to 0, not a real new root
+        (1, 3, 3, 0, 1),   # gap: pred_node_id reset to 0, a new segment of its own
     ])
     segments = build_segments(df)
 
-    assert len(segments) == 1, f"expected the gap row folded into the single root segment, got {len(segments)} segments"
-    assert segments[0].observations == [(1, 1), (2, 1), (3, 1)]
-    print("PASS: a mid-tree pred_node_id=0 row is folded into the existing root segment, not a new one")
+    assert len(segments) == 2, f"expected the root and the gap row as two separate segments, got {len(segments)}"
+    obs_by_segment = sorted([s.observations for s in segments], key=lambda o: o[0])
+    assert obs_by_segment == [[(1, 1), (2, 1)], [(3, 1)]]
+    print("PASS: a mid-tree pred_node_id=0 row starts its own new, disconnected segment")
+
+
+def test_gap_row_that_later_divides_does_not_corrupt_the_real_sister_pair():
+    # regression test for a real bug: root divides into B and C at frame
+    # 2 (the true sister pair). Separately, B has a tracking gap at frame
+    # 3 (pred_node_id=0 again - a different physical situation, not a
+    # real new root) and THEN divides at frame 4 into D and E.
+    #
+    # Before the fix, every pred_node_id==0 row was folded into the SAME
+    # shared root segment - so B's gap row got merged into the root, and
+    # when it later divided into D/E, those two children were attached
+    # to the ROOT instead of to a segment of their own. That silently
+    # destroyed the real (B, C) sister pair and fabricated a false one
+    # between the root (which now improperly extended into B's later
+    # frames) and E.
+    df = make_df([
+        (1, 1, 1, 0, 1),    # root
+        (1, 2, 2, 1, 10),   # B (root's division)
+        (1, 2, 3, 1, 11),   # C (root's division) - (B, C) is the one true sister pair
+        (1, 3, 4, 0, 10),   # B's tracking gap - same physical cell as B, pred reset to 0
+        (1, 4, 5, 4, 100),  # D (B's gap-segment divides)
+        (1, 4, 6, 4, 101),  # E (B's gap-segment divides)
+    ])
+    segments = build_segments(df)
+
+    sister_pairs = find_sister_pairs(segments)
+    sister_obs_pairs = {frozenset([a.observations[0], b.observations[0]]) for a, b in sister_pairs}
+
+    assert frozenset([(2, 10), (2, 11)]) in sister_obs_pairs, (
+        "the true (B, C) sister pair must survive B's later tracking gap and division"
+    )
+    assert frozenset([(4, 100), (4, 101)]) in sister_obs_pairs, (
+        "(D, E), born from B's gap-segment's own division, must be its own sister pair"
+    )
+    assert len(sister_pairs) == 2, (
+        f"expected exactly 2 sister pairs ((B,C) and (D,E)), got {len(sister_pairs)} - "
+        f"a third would mean a false pair was fabricated (e.g. root paired with D or E)"
+    )
+    print("PASS: a tracking gap that later divides doesn't fabricate a false sister pair or destroy the real one")
+
+
+def test_a_segment_never_silently_gets_a_third_child():
+    # belt-and-suspenders: child_counts' own assertion in _build_one_tree
+    # already rules out a single node_id being the pred_node_id of more
+    # than 2 rows (test_division_with_more_than_two_daughters_raises_clearly
+    # covers that) - this covers the OTHER way a third child could have
+    # been attached: two separate gap-segments (two different
+    # pred_node_id==0 "entry points") both later dividing from what used
+    # to be treated as the same shared root. With the fix, each gap row
+    # is its own segment, so this can no longer happen - confirmed here
+    # by checking no segment in a two-gap scenario ends up with more
+    # than 2 children.
+    df = make_df([
+        (1, 1, 1, 0, 1),     # root
+        (1, 2, 2, 0, 1),     # gap 1 - its own segment now
+        (1, 2, 3, 0, 2),     # gap 2 - its own segment now
+        (1, 3, 4, 2, 10), (1, 3, 5, 2, 11),   # gap 1's segment divides
+        (1, 3, 6, 3, 20), (1, 3, 7, 3, 21),   # gap 2's segment divides
+    ])
+    segments = build_segments(df)
+    for s in segments:
+        children = [c for c in (s.left_child, s.right_child) if c is not None]
+        assert len(children) <= 2
+    print("PASS: no segment ever ends up with more than 2 children, even with multiple tracking gaps")
 
 
 def test_independent_lin_ids_never_produce_cross_tree_pairs():
@@ -265,7 +331,9 @@ if __name__ == '__main__':
     test_one_division_produces_exactly_one_sister_pair()
     test_two_generations_produce_three_sister_pairs_and_four_cousin_pairs()
     test_cousins_require_both_parents_to_have_divided()
-    test_pred_node_id_zero_mid_tree_folds_into_the_same_root_segment()
+    test_pred_node_id_zero_mid_tree_starts_its_own_new_segment()
+    test_gap_row_that_later_divides_does_not_corrupt_the_real_sister_pair()
+    test_a_segment_never_silently_gets_a_third_child()
     test_independent_lin_ids_never_produce_cross_tree_pairs()
     test_find_relative_pairs_degree_1_and_2_match_find_sister_and_cousin_pairs()
     test_find_relative_pairs_degree_3_finds_second_cousins()

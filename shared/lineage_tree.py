@@ -40,10 +40,18 @@ def build_segments(df: pd.DataFrame) -> list[Segment]:
     pred_node_id == 0 means "no known predecessor row" - either this is
     lin_id's very first frame, or (per this repo's own reference
     implementation, dataFunctions.py's sixth_step) a tracking gap
-    further into the movie. Either way every such row is folded into
-    the SAME root segment, rather than starting a new, disconnected one
-    - a deliberate simplification inherited from that reference
-    implementation, not a modeling choice made here.
+    further into the movie. EACH such row starts its OWN new,
+    disconnected segment (parent=None) - a lin_id can therefore have
+    more than one topmost (parentless) segment if tracking gaps occur,
+    which find_relative_pairs/_descendants_at_depth handle fine (they
+    only ever walk left_child/right_child, never assume a single root).
+    This used to fold every pred_node_id==0 row into one shared segment
+    regardless of frame - harmless for a gap row that never divides
+    again, but if it DOES go on to divide, its two new children got
+    silently attached to that shared segment instead of to a segment of
+    their own, which could fabricate a sister pair between a mother and
+    her own daughter while losing the real sister pair. See
+    test_lineage_tree.py's own regression test for a worked example.
 
     Inputs:
         df: must have columns [lin_id, frame, node_id, pred_node_id,
@@ -74,16 +82,19 @@ def _build_one_tree(lin_id, lin_df: pd.DataFrame) -> list[Segment]:
     )
 
     node_to_segment: dict[int, Segment] = {}
-    root = None
     segments = []
 
     for row in lin_df.sort_values('frame').itertuples():
         if row.pred_node_id == 0:
-            if root is None:
-                root = Segment(lin_id)
-                segments.append(root)
-            root.observations.append((row.frame, row.pixel_id))
-            node_to_segment[row.node_id] = root
+            # a fresh, disconnected segment every time - not reused across
+            # rows - since each pred_node_id==0 row is either lin_id's one
+            # true first frame, or a DIFFERENT physical cell whose own
+            # tracking link back to its real predecessor just couldn't be
+            # resolved (see this function's own docstring)
+            new_segment = Segment(lin_id)
+            new_segment.observations.append((row.frame, row.pixel_id))
+            node_to_segment[row.node_id] = new_segment
+            segments.append(new_segment)
             continue
 
         parent_segment = node_to_segment.get(row.pred_node_id)
@@ -103,6 +114,17 @@ def _build_one_tree(lin_id, lin_df: pd.DataFrame) -> list[Segment]:
             if parent_segment.left_child is None:
                 parent_segment.left_child = new_segment
             else:
+                # a division producing a third daughter would land here -
+                # child_counts' own assertion above already rules this out
+                # for a single node_id's pred_node_id, but this still
+                # guards against a parent_segment somehow acquiring a
+                # third child some other way, rather than silently
+                # overwriting (and so losing) its real second child
+                assert parent_segment.right_child is None, (
+                    f"lin_id {lin_id}: segment (observations starting at frame "
+                    f"{parent_segment.observations[0][0]}) already has two children - "
+                    f"about to silently overwrite the second one with a third"
+                )
                 parent_segment.right_child = new_segment
             node_to_segment[row.node_id] = new_segment
             segments.append(new_segment)
