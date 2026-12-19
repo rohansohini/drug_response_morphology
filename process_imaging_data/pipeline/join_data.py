@@ -44,7 +44,14 @@ def join_data(cell_df: pd.DataFrame, nuc_df: pd.DataFrame, round_precision: int 
     merged = cell_df.merge(
         nuc_df[['frame', 'track', 'x_coord', 'y_coord', 'pixel_idx_list']],
         on=['frame', 'track', 'x_coord', 'y_coord'],
-        how='left'
+        how='left',
+        # each cell must match at most one nucleus - duplicate (frame, track,
+        # x, y) keys in nuc_df would otherwise silently duplicate cell rows
+        validate='many_to_one',
+    )
+    assert len(merged) == len(cell_df), (
+        f"join changed the cell row count from {len(cell_df)} to {len(merged)} - "
+        f"some cell matched more than one nucleus on (frame, track, x_coord, y_coord)"
     )
 
     # initialize all cells as valid

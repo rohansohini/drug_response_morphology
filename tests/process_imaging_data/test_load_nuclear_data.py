@@ -128,9 +128,54 @@ def test_raises_clearly_when_every_frame_is_empty():
     raise AssertionError("expected load_nuclear_data to raise when every frame across every track is empty")
 
 
+def test_n_by_1_pixel_idx_list_layout_raises_instead_of_under_reading():
+    '''
+    The loader indexes PixelIdxList as a 1 x N cell array. If it were
+    N x 1 instead, shape[1] would be 1 and only the first nucleus would be
+    read - every other cell would silently become no_nuc_match. Must raise.
+    '''
+    good = make_cluster(
+        centroids=[(10.0, 20.0), (30.0, 40.0), (50.0, 60.0)],
+        pixel_lists=[[1, 2], [3, 4], [5, 6]],
+    )
+    dt = np.dtype([('Centroid', object), ('PixelIdxList', object)])
+    transposed = np.zeros((1,), dtype=dt)[0]
+    transposed['Centroid']     = good['Centroid'].T       # (3, 1)
+    transposed['PixelIdxList'] = good['PixelIdxList'].T   # (3, 1)
+
+    clusters = np.empty((1, 1), dtype=object)
+    clusters[0, 0] = transposed
+
+    with patch('pipeline.load_nuclear_data.loadmat', side_effect=fake_loadmat(clusters)):
+        try:
+            df = load_nuclear_data({1: '/fake/seg_info.mat'}, img_size=100)
+        except AssertionError as e:
+            assert 'PixelIdxList' in str(e) and '(3, 1)' in str(e), str(e)
+            print("PASS: an N x 1 PixelIdxList layout raises clearly instead of silently reading only 1 nucleus")
+            return
+    raise AssertionError(f"expected load_nuclear_data to raise on an N x 1 layout, got {len(df)} row(s)")
+
+
+def test_centroid_count_mismatch_raises():
+    cluster = make_cluster(centroids=[(10.0, 20.0)], pixel_lists=[[1, 2], [3, 4]])
+    clusters = np.empty((1, 1), dtype=object)
+    clusters[0, 0] = cluster
+
+    with patch('pipeline.load_nuclear_data.loadmat', side_effect=fake_loadmat(clusters)):
+        try:
+            load_nuclear_data({1: '/fake/seg_info.mat'}, img_size=100)
+        except AssertionError as e:
+            assert 'Centroid' in str(e), str(e)
+            print("PASS: a centroid count that doesn't match the nucleus count raises clearly")
+            return
+    raise AssertionError("expected load_nuclear_data to raise when centroid count != n_nuclei")
+
+
 if __name__ == '__main__':
     test_loads_a_normal_frame_with_multiple_nuclei()
     test_a_frame_saved_as_empty_matrix_is_skipped_not_a_crash()
     test_a_struct_with_an_empty_pixel_idx_list_is_also_skipped()
     test_raises_clearly_when_every_frame_is_empty()
+    test_n_by_1_pixel_idx_list_layout_raises_instead_of_under_reading()
+    test_centroid_count_mismatch_raises()
     print("\nAll tests passed.")
