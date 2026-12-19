@@ -2,6 +2,7 @@
 Run directly: python3 tests/shared/test_density_plots.py
 '''
 import os
+import tempfile
 import sys
 
 import matplotlib
@@ -93,7 +94,8 @@ def test_legend_entries_and_order_stay_identical_across_frames_with_different_gr
     print("PASS: legend entries and their order stay identical across frames, even as different groups dip below min_group_size")
 
 
-def test_export_kde_by_frame_writes_gif_and_one_svg_per_frame_no_pdf(tmp_dir='/tmp/claude-0/-home-user/8db9bf46-8a41-5caa-bf93-3b3ba7caed73/scratchpad/export_test'):
+def test_export_kde_by_frame_writes_gif_and_one_svg_per_frame_no_pdf():
+    tmp_dir = os.path.join(tempfile.mkdtemp(), 'export_test')
     import shutil
     if os.path.exists(tmp_dir):
         shutil.rmtree(tmp_dir)
@@ -128,7 +130,8 @@ def test_export_kde_by_frame_writes_gif_and_one_svg_per_frame_no_pdf(tmp_dir='/t
     print("PASS: export_kde_by_frame writes a flat GIF, with only SVGs in their own subfolder, and no PDF")
 
 
-def test_export_kde_by_frame_gif_has_one_frame_per_input_frame_at_the_right_fps(tmp_dir='/tmp/claude-0/-home-user/8db9bf46-8a41-5caa-bf93-3b3ba7caed73/scratchpad/export_gif_test'):
+def test_export_kde_by_frame_gif_has_one_frame_per_input_frame_at_the_right_fps():
+    tmp_dir = os.path.join(tempfile.mkdtemp(), 'export_gif_test')
     import shutil
     from PIL import Image, ImageSequence
     if os.path.exists(tmp_dir):
@@ -165,7 +168,7 @@ def test_export_kde_by_frame_gif_has_one_frame_per_input_frame_at_the_right_fps(
 
 
 def test_export_kde_writes_a_single_flat_png_and_svg():
-    tmp_dir = '/tmp/claude-0/-home-user/8db9bf46-8a41-5caa-bf93-3b3ba7caed73/scratchpad/export_kde_test'
+    tmp_dir = os.path.join(tempfile.mkdtemp(), 'export_kde_test')
     import shutil
     if os.path.exists(tmp_dir):
         shutil.rmtree(tmp_dir)
@@ -251,7 +254,7 @@ def test_export_kde_by_frame_uses_identical_axes_across_frames():
     df = pd.DataFrame(rows)
 
     import shutil
-    tmp_dir = '/tmp/claude-0/-home-user/8db9bf46-8a41-5caa-bf93-3b3ba7caed73/scratchpad/export_axes_test'
+    tmp_dir = os.path.join(tempfile.mkdtemp(), 'export_axes_test')
     if os.path.exists(tmp_dir):
         shutil.rmtree(tmp_dir)
 

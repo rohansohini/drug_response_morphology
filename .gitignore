@@ -13,6 +13,7 @@ __pycache__/
 raw_data/
 processed_data/
 output/
+output_repeat/
 *.npz
 *.tiff
 *.tif

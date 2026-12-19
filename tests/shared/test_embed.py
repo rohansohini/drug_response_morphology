@@ -2,6 +2,7 @@
 Run directly: python3 tests/shared/test_embed.py
 '''
 import os
+import tempfile
 import sys
 import types
 
@@ -36,7 +37,8 @@ def test_reformat_name_handles_underscores_in_condition_name():
     print("PASS: reformat_name correctly handles condition names containing underscores")
 
 
-def test_get_umap_embedding_skips_if_output_exists(tmp_path='/tmp/claude-0/-home-user/8db9bf46-8a41-5caa-bf93-3b3ba7caed73/scratchpad/embed_test'):
+def test_get_umap_embedding_skips_if_output_exists():
+    tmp_path = os.path.join(tempfile.mkdtemp(), 'embed_test')
     os.makedirs(tmp_path, exist_ok=True)
     out_path = os.path.join(tmp_path, 'fake_umap.npz')
 
@@ -53,7 +55,8 @@ def test_get_umap_embedding_skips_if_output_exists(tmp_path='/tmp/claude-0/-home
     print("PASS: get_umap_embedding skips recomputation and reloads existing output correctly")
 
 
-def test_get_umap_embedding_fits_umap_on_precomputed_distances(tmp_path='/tmp/claude-0/-home-user/8db9bf46-8a41-5caa-bf93-3b3ba7caed73/scratchpad/embed_test2'):
+def test_get_umap_embedding_fits_umap_on_precomputed_distances():
+    tmp_path = os.path.join(tempfile.mkdtemp(), 'embed_test2')
     os.makedirs(tmp_path, exist_ok=True)
     out_path = os.path.join(tmp_path, 'umap.npz')
     if os.path.exists(out_path):
@@ -104,7 +107,8 @@ def test_get_umap_embedding_fits_umap_on_precomputed_distances(tmp_path='/tmp/cl
     print("PASS: get_umap_embedding fits UMAP on a precomputed distance matrix and preserves cluster separation")
 
 
-def test_get_phate_embedding_skips_if_output_exists(tmp_path='/tmp/claude-0/-home-user/8db9bf46-8a41-5caa-bf93-3b3ba7caed73/scratchpad/embed_test_phate'):
+def test_get_phate_embedding_skips_if_output_exists():
+    tmp_path = os.path.join(tempfile.mkdtemp(), 'embed_test_phate')
     os.makedirs(tmp_path, exist_ok=True)
     out_path = os.path.join(tmp_path, 'fake_phate.npz')
 
@@ -121,7 +125,8 @@ def test_get_phate_embedding_skips_if_output_exists(tmp_path='/tmp/claude-0/-hom
     print("PASS: get_phate_embedding skips recomputation and reloads existing output correctly")
 
 
-def test_get_phate_embedding_fits_phate_on_precomputed_distances(tmp_path='/tmp/claude-0/-home-user/8db9bf46-8a41-5caa-bf93-3b3ba7caed73/scratchpad/embed_test_phate2'):
+def test_get_phate_embedding_fits_phate_on_precomputed_distances():
+    tmp_path = os.path.join(tempfile.mkdtemp(), 'embed_test_phate2')
     os.makedirs(tmp_path, exist_ok=True)
     out_path = os.path.join(tmp_path, 'phate.npz')
     if os.path.exists(out_path):
