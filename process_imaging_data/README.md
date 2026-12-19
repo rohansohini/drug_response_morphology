@@ -179,6 +179,8 @@ No frame cutoff here: every available raw frame is processed for every condition
 
 Raw data is read directly from each path in `DRUG_DIRS`; nothing is copied into this repo. Each path must follow the layout described in Directory Structure above. Every key in `DRUG_DIRS` must have a matching key in `DAY0_FRAMES`.
 
+**Repeat experiments**: `REPEAT_CONDITIONS` lists which conditions currently have a repeat raw folder on disk (labeled identically to the original, plus `_repeat`, e.g. `vem_1uM_144hrsbefore_repeat` - same `day0_frame` as the original, since it's the same experimental design just repeated). Listing a condition there derives its `_repeat`-suffixed `DRUG_DIRS`/`DAY0_FRAMES` entries from the original automatically - `main.py` then processes it like any other condition, producing `{condition}_repeat_metadata.csv`. See the root README's "Repeat experiments" section for how this flows through to the analyses.
+
 ---
 
 ## Setup

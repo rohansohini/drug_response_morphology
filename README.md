@@ -204,6 +204,17 @@ Once `main.py` has completed (so `output/cajal_output/selected_metadata.csv` and
 
 ---
 
+## Repeat experiments
+
+A repeat run of any raw experiment is expected to be labeled identically to its original condition, plus the suffix `_repeat` (e.g. `vem_1uM_144hrsbefore` → `vem_1uM_144hrsbefore_repeat`) - same raw folder layout, same `day0_frame`, just a second, independent replicate. Running every analysis against a repeat instead of the original, to check that results hold up, needs no code changes anywhere beyond `config.py` - `main.py`, `select_cells.py`, and every notebook just read `config.*` as always.
+
+1. **`process_imaging_data`**: once a condition's own `{condition}_repeat` raw folder actually exists on disk, add its (un-suffixed) name to `config.REPEAT_CONDITIONS` - the `_repeat`-suffixed `DRUG_DIRS`/`DAY0_FRAMES` entries are derived from the original automatically, not hand-duplicated. `main.py` needs no changes; it already treats `_repeat` as just another condition name.
+2. **Each analysis**: set `REPEAT_RUN=1` in the environment before running `main.py` or opening its notebooks (a Jupyter kernel must have it set before it starts, since `config.py` is only imported once). Every analysis's `config.py` applies `shared/repeat_mode.py`'s `repeat_drug()`/`repeat_output_dir()` to its own drug/condition names and `OUTPUT_DIR` right after defining them - so a repeat run reads `{condition}_repeat_metadata.csv` instead of `{condition}_metadata.csv`, and writes to a sibling `output_repeat/` instead of `output/`, never overwriting the original run's results. Each analysis also has a `slurm_submit_repeat.sh` (identical to `slurm_submit.sh` plus `export REPEAT_RUN=1` and a distinct job name/log path), so the original and repeat jobs can run concurrently on Quest.
+
+Off by default - nothing above changes unless `REPEAT_RUN=1` is explicitly set, so every existing run/test is unaffected.
+
+---
+
 ## Classification scheme
 
 `shared/classify.py`'s `classify_subclass()` maps `m_label`/`k_label` (from `process_imaging_data`'s `cloneClassification`) to a subclass. The actual numeric scheme is declared explicitly in each analysis's own `config.py` (`DYING_M_LABEL`, `PERSISTING_M_LABEL`, `PROLIF_M_LABEL`, `SLOW_K_LABELS`, `FAST_K_LABELS`) rather than hardcoded in `shared/`. Every analysis currently uses the same values:

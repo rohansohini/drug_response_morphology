@@ -1,4 +1,14 @@
 import os
+import sys
+
+#  repo root (where shared/ lives) is two levels up from this analysis's
+#  own directory - needed here (not just by main.py/notebooks) so
+#  `from shared.repeat_mode import ...` below resolves regardless of
+#  whatever the importing caller already put on sys.path.
+_THIS_DIR  = os.path.dirname(os.path.abspath(__file__))
+_REPO_ROOT = os.path.abspath(os.path.join(_THIS_DIR, '..', '..'))
+sys.path.insert(0, _REPO_ROOT)
+from shared.repeat_mode import repeat_drug, repeat_output_dir
 
 ###### These datasets
 #  Same question, asked at two different pre-treatment durations:
@@ -15,13 +25,19 @@ FRAMES = [1]
 #  each frame-1 lineage's eventual day-0 descendants (see
 #  shared/lineage_fate.py) - everything condition-specific below is
 #  derived from drug + day0_frame alone.
+#  repeat_drug() is repeat mode's one hook (REPEAT_RUN=1 in the
+#  environment - see shared/repeat_mode.py): off by default, so these
+#  'drug' values are unchanged unless explicitly opted into. Every path
+#  below (raw_drug_dir, lineage_mat_path, clone_kmeans_mat_path,
+#  metadata_csv_path) derives from this one field, so repeat mode
+#  redirects all of them automatically.
 CONDITIONS = {
     '48hr': {
-        'drug':       'vem_1uM_48hrsbefore',
+        'drug':       repeat_drug('vem_1uM_48hrsbefore'),
         'day0_frame': 3,
     },
     '144hr': {
-        'drug':       'vem_1uM_144hrsbefore',
+        'drug':       repeat_drug('vem_1uM_144hrsbefore'),
         'day0_frame': 7,
     },
 }
@@ -32,8 +48,6 @@ CONDITIONS = {
 #  same repo, at a fixed location relative to this file (not wherever the
 #  repo happens to be checked out), so its root is derived from config.py's
 #  own location rather than a hardcoded absolute path.
-_THIS_DIR  = os.path.dirname(os.path.abspath(__file__))
-_REPO_ROOT = os.path.abspath(os.path.join(_THIS_DIR, '..', '..'))
 PROCESS_IMAGING_DATA_ROOT = os.path.join(_REPO_ROOT, 'process_imaging_data')
 PROCESSED_DATA_DIR        = os.path.join(PROCESS_IMAGING_DATA_ROOT, 'processed_data')
 COMBINED_MASKS_DIR        = os.path.join(PROCESSED_DATA_DIR, 'combined_masks')
@@ -85,7 +99,13 @@ FAST_K_LABELS      = [3, 4, 5, 6]
 
 #  each condition gets its own output subtree (masks/CAJAL distances can't
 #  be mixed across datasets) - output/48hr/..., output/144hr/...
-OUTPUT_DIR = 'output'
+#  repeat_output_dir() redirects this to a sibling 'output_repeat' under
+#  repeat mode - since these subtrees are keyed by CONDITION NAME
+#  ('48hr'/'144hr'), not by drug name, repeat_drug() above wouldn't by
+#  itself change this path at all, so this is the thing that actually
+#  keeps a repeat run from overwriting the original's results (see
+#  shared/repeat_mode.py's own docstring for why).
+OUTPUT_DIR = repeat_output_dir('output')
 
 
 def output_dir(condition: str) -> str:

@@ -1,11 +1,25 @@
 import os
+import sys
+
+#  repo root (where shared/ lives) is two levels up from this analysis's
+#  own directory - needed here (not just by main.py/notebooks) so
+#  `from shared.repeat_mode import ...` below resolves regardless of
+#  whatever the importing caller already put on sys.path.
+_THIS_DIR  = os.path.dirname(os.path.abspath(__file__))
+_REPO_ROOT = os.path.abspath(os.path.join(_THIS_DIR, '..', '..'))
+sys.path.insert(0, _REPO_ROOT)
+from shared.repeat_mode import repeat_drug, repeat_output_dir
 
 ###### Drug conditions
 #  Must exactly match process_imaging_data's own condition naming (it
 #  determines both the {condition}_metadata.csv filenames and the
 #  combined mask TIFF filenames) - see process_imaging_data/config.py's
 #  own DRUG_DIRS, which already has all four of these registered.
-CONDITIONS = ['naive', 'vem_1uM', 'gem_2.5nM', 'tram_6nM']
+#
+#  repeat_drug() is repeat mode's one hook (REPEAT_RUN=1 in the
+#  environment - see shared/repeat_mode.py): off by default, so this is
+#  just the plain condition names unless explicitly opted into.
+CONDITIONS = [repeat_drug(c) for c in ['naive', 'vem_1uM', 'gem_2.5nM', 'tram_6nM']]
 
 ###### Frames
 #  Compares conditions across EVERY frame shared by all four conditions
@@ -43,13 +57,15 @@ SAMPLE_SEED = 42
 #  same repo, at a fixed location relative to this file (not wherever the
 #  repo happens to be checked out), so its root is derived from config.py's
 #  own location rather than a hardcoded absolute path.
-_THIS_DIR  = os.path.dirname(os.path.abspath(__file__))
-_REPO_ROOT = os.path.abspath(os.path.join(_THIS_DIR, '..', '..'))
 PROCESS_IMAGING_DATA_ROOT = os.path.join(_REPO_ROOT, 'process_imaging_data')
 PROCESSED_DATA_DIR        = os.path.join(PROCESS_IMAGING_DATA_ROOT, 'processed_data')
 COMBINED_MASKS_DIR        = os.path.join(PROCESSED_DATA_DIR, 'combined_masks')
 
-OUTPUT_DIR       = 'output'
+#  repeat_output_dir() redirects this to a sibling 'output_repeat' under
+#  repeat mode - this is what actually keeps a repeat run from
+#  overwriting the original's results, not repeat_drug() above (see
+#  shared/repeat_mode.py's own docstring for why).
+OUTPUT_DIR       = repeat_output_dir('output')
 MASKS_DIR        = os.path.join(OUTPUT_DIR, 'masks')
 CAJAL_OUTPUT_DIR = os.path.join(OUTPUT_DIR, 'cajal_output')
 

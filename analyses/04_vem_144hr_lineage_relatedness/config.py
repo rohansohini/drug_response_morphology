@@ -1,4 +1,14 @@
 import os
+import sys
+
+#  repo root (where shared/ lives) is two levels up from this analysis's
+#  own directory - needed here (not just by main.py/notebooks) so
+#  `from shared.repeat_mode import ...` below resolves regardless of
+#  whatever the importing caller already put on sys.path.
+_THIS_DIR  = os.path.dirname(os.path.abspath(__file__))
+_REPO_ROOT = os.path.abspath(os.path.join(_THIS_DIR, '..', '..'))
+sys.path.insert(0, _REPO_ROOT)
+from shared.repeat_mode import repeat_drug, repeat_output_dir
 
 ###### These conditions
 #  vem_1uM_144hrsbefore (the same dataset 03_vem_pretreatment's '144hr'
@@ -26,7 +36,13 @@ import os
 #  run of the same per-frame sample size did. That saved compute is spent
 #  below as a deeper per-frame sample (SAMPLE_SIZE_PER_FRAME) rather than
 #  banked, at roughly the same total wall-clock as the old combined run.
-DRUG = 'vem_1uM_144hrsbefore'
+#  repeat_drug() is repeat mode's one hook (REPEAT_RUN=1 in the
+#  environment - see shared/repeat_mode.py): off by default, so DRUG and
+#  NAIVE_DRUG below are unchanged unless explicitly opted into. Both
+#  CONDITIONS and TREE_DATASETS derive their own 'drug' fields from
+#  these two, so repeat mode redirects every one of them automatically.
+DRUG       = repeat_drug('vem_1uM_144hrsbefore')
+NAIVE_DRUG = repeat_drug('naive')
 
 AFTER_DRUG_START_FRAME = 7    # day 0 - fixed by the data, not tunable
 BEFORE_DRUG_END_FRAME   = 5    # before-drug range: frames 1-BEFORE_DRUG_END_FRAME (also naive's own comparison window length)
@@ -52,9 +68,9 @@ AFTER_DRUG_END_FRAME    = 11   # after-drug range: frames AFTER_DRUG_START_FRAME
 #  min_frame is never cut off (see TREE_DATASETS). naive has its own,
 #  wholly separate tree.
 CONDITIONS = {
-    'before-drug': {'drug': DRUG,    'min_frame': 1,                      'max_frame': BEFORE_DRUG_END_FRAME, 'tree': 'vem'},
-    'after-drug':  {'drug': DRUG,    'min_frame': AFTER_DRUG_START_FRAME, 'max_frame': AFTER_DRUG_END_FRAME,  'tree': 'vem'},
-    'naive':       {'drug': 'naive', 'min_frame': 1,                      'max_frame': BEFORE_DRUG_END_FRAME, 'tree': 'naive'},
+    'before-drug': {'drug': DRUG,       'min_frame': 1,                      'max_frame': BEFORE_DRUG_END_FRAME, 'tree': 'vem'},
+    'after-drug':  {'drug': DRUG,       'min_frame': AFTER_DRUG_START_FRAME, 'max_frame': AFTER_DRUG_END_FRAME,  'tree': 'vem'},
+    'naive':       {'drug': NAIVE_DRUG, 'min_frame': 1,                      'max_frame': BEFORE_DRUG_END_FRAME, 'tree': 'naive'},
 }
 
 #  each lineage TREE's own full metadata/span, read once and shared by
@@ -62,8 +78,8 @@ CONDITIONS = {
 #  both before-drug and after-drug above). 'max_frame' here is the
 #  tree's own full span, not any one run's narrower sampling window.
 TREE_DATASETS = {
-    'vem':   {'drug': DRUG,    'max_frame': AFTER_DRUG_END_FRAME},
-    'naive': {'drug': 'naive', 'max_frame': BEFORE_DRUG_END_FRAME},
+    'vem':   {'drug': DRUG,       'max_frame': AFTER_DRUG_END_FRAME},
+    'naive': {'drug': NAIVE_DRUG, 'max_frame': BEFORE_DRUG_END_FRAME},
 }
 
 ###### Sampling
@@ -84,8 +100,6 @@ SAMPLE_SEED = 42
 #  same repo, at a fixed location relative to this file (not wherever the
 #  repo happens to be checked out), so its root is derived from config.py's
 #  own location rather than a hardcoded absolute path.
-_THIS_DIR  = os.path.dirname(os.path.abspath(__file__))
-_REPO_ROOT = os.path.abspath(os.path.join(_THIS_DIR, '..', '..'))
 PROCESS_IMAGING_DATA_ROOT = os.path.join(_REPO_ROOT, 'process_imaging_data')
 PROCESSED_DATA_DIR        = os.path.join(PROCESS_IMAGING_DATA_ROOT, 'processed_data')
 COMBINED_MASKS_DIR        = os.path.join(PROCESSED_DATA_DIR, 'combined_masks')
@@ -98,7 +112,12 @@ def metadata_csv_path(drug: str) -> str:
 #  each condition gets its own output subtree (masks/CAJAL distances
 #  can't be mixed across datasets or across frame windows) -
 #  output/before-drug/..., output/after-drug/..., output/naive/...
-OUTPUT_DIR = 'output'
+#  repeat_output_dir() redirects this to a sibling 'output_repeat' under
+#  repeat mode - since these subtrees are keyed by CONDITION NAME, not
+#  by drug name, repeat_drug() above wouldn't by itself change this
+#  path at all, so this is the thing that actually keeps a repeat run
+#  from overwriting the original's results.
+OUTPUT_DIR = repeat_output_dir('output')
 
 
 def output_dir(condition: str) -> str:

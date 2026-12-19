@@ -44,6 +44,25 @@ DAY0_FRAMES = {
 }
 
 ##############################################################
+# REPEAT_CONDITIONS — repeat experiments, labeled identically to their
+# original condition plus the suffix '_repeat' (both the raw folder
+# name AND this list's own entries use the ORIGINAL, un-suffixed
+# name - the '_repeat' entries below are derived mechanically, not
+# hand-duplicated, so there's only ever one place that spells out a
+# repeat's actual path/day0_frame). List a condition here only once its
+# own '{condition}_repeat' raw folder actually exists on disk -
+# main.py's existing per-drug skip-if-already-processed logic handles
+# everything else; nothing elsewhere needs to change to add one.
+##############################################################
+
+REPEAT_CONDITIONS = []   # e.g. ['vem_1uM_144hrsbefore'] once that folder exists
+
+for _drug in REPEAT_CONDITIONS:
+    assert _drug in DRUG_DIRS, f"REPEAT_CONDITIONS entry {_drug!r} isn't itself a registered condition in DRUG_DIRS"
+    DRUG_DIRS[f'{_drug}_repeat']   = f'{DRUG_DIRS[_drug]}_repeat'
+    DAY0_FRAMES[f'{_drug}_repeat'] = DAY0_FRAMES[_drug]
+
+##############################################################
 
 PROCESSED_DATA_DIR = 'processed_data/'
 COMBINED_MASKS_DIR = os.path.join(PROCESSED_DATA_DIR, 'combined_masks')

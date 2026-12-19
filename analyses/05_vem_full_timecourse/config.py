@@ -1,4 +1,14 @@
 import os
+import sys
+
+#  repo root (where shared/ lives) is two levels up from this analysis's
+#  own directory - needed here (not just by main.py/notebooks) so
+#  `from shared.repeat_mode import ...` below resolves regardless of
+#  whatever the importing caller already put on sys.path.
+_THIS_DIR  = os.path.dirname(os.path.abspath(__file__))
+_REPO_ROOT = os.path.abspath(os.path.join(_THIS_DIR, '..', '..'))
+sys.path.insert(0, _REPO_ROOT)
+from shared.repeat_mode import repeat_drug, repeat_output_dir
 
 ###### Drug condition
 #  Must exactly match process_imaging_data's own condition naming. Only
@@ -7,7 +17,11 @@ import os
 #  over time) and CAJAL's pairwise distance computation is too slow at
 #  that scale. Restricting to one condition keeps the cell count - and
 #  so the CAJAL run - tractable even across every available frame.
-DRUG = 'vem_1uM'
+#
+#  repeat_drug() is repeat mode's one hook (REPEAT_RUN=1 in the
+#  environment - see shared/repeat_mode.py): off by default, so this is
+#  just 'vem_1uM' unless explicitly opted into.
+DRUG = repeat_drug('vem_1uM')
 
 ###### Sampling
 #  Cells sampled per (frame, subclass) bucket - see select_cells.py and
@@ -40,13 +54,15 @@ FAST_K_LABELS      = [3, 4, 5, 6]
 #  same repo, at a fixed location relative to this file (not wherever the
 #  repo happens to be checked out), so its root is derived from config.py's
 #  own location rather than a hardcoded absolute path.
-_THIS_DIR  = os.path.dirname(os.path.abspath(__file__))
-_REPO_ROOT = os.path.abspath(os.path.join(_THIS_DIR, '..', '..'))
 PROCESS_IMAGING_DATA_ROOT = os.path.join(_REPO_ROOT, 'process_imaging_data')
 PROCESSED_DATA_DIR        = os.path.join(PROCESS_IMAGING_DATA_ROOT, 'processed_data')
 COMBINED_MASKS_DIR        = os.path.join(PROCESSED_DATA_DIR, 'combined_masks')
 
-OUTPUT_DIR       = 'output'
+#  repeat_output_dir() redirects this to a sibling 'output_repeat' under
+#  repeat mode - this is what actually keeps a repeat run from
+#  overwriting the original's results, not repeat_drug() above (see
+#  shared/repeat_mode.py's own docstring for why).
+OUTPUT_DIR       = repeat_output_dir('output')
 MASKS_DIR        = os.path.join(OUTPUT_DIR, 'masks')
 CAJAL_OUTPUT_DIR = os.path.join(OUTPUT_DIR, 'cajal_output')
 
