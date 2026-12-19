@@ -9,6 +9,33 @@ import phate
 import cajal.utilities
 
 
+def _needs_recompute(out_path: str, dist_csv: str) -> bool:
+    '''
+    Whether a cached embedding at out_path needs to be (re)fit: it doesn't
+    exist yet, or the distance-matrix CSV it was fit from has been modified
+    more recently than it (e.g. run_cajal recomputed the distance matrix
+    because extract_masks re-extracted a frame after the upstream cell
+    selection changed). Same mtime-based rule as
+    shared.cajal.run_cajal.needs_recompute, but for a single input FILE
+    rather than a directory - and defined here rather than imported, since
+    run_cajal pulls in the heavy cajal.sample_seg/cajal.qgw modules at
+    import time, which embedding/plotting code shouldn't need.
+
+    A bare exists-check would keep silently reusing an embedding fit on an
+    OLD distance matrix, so its labels/coordinates would no longer match the
+    current CAJAL output.
+
+    Inputs:
+        out_path: the cached .npz embedding
+        dist_csv: the distance-matrix CSV it is fit from
+    Outputs:
+        True if out_path is missing or older than dist_csv
+    '''
+    if not os.path.exists(out_path):
+        return True
+    return os.path.getmtime(dist_csv) > os.path.getmtime(out_path)
+
+
 def reformat_name(name: str) -> str:
     '''
     Reformat a CAJAL point name from
@@ -56,7 +83,8 @@ def load_distance_matrix(dist_csv: str) -> tuple[list[str], np.ndarray]:
 def get_umap_embedding(dist_csv: str, out_path: str, seed: int = 42) -> tuple[list[str], np.ndarray]:
     '''
     Fit a 2D UMAP directly on a CAJAL quantized-GW distance matrix.
-    Skips computation if the output file already exists.
+    Skips computation if the output file already exists AND is newer than
+    dist_csv; a cached embedding older than its distance matrix is refit.
 
     Inputs:
         dist_csv: path to a *_qgw_*_dists.csv file (cell or nuc), covering
@@ -68,8 +96,8 @@ def get_umap_embedding(dist_csv: str, out_path: str, seed: int = 42) -> tuple[li
         labels:    list of node identifiers '{condition}_frame_{frame}_pixel_{pixel_id}'
         embedding: (n_nodes, 2) UMAP coordinates, same row order as labels
     '''
-    if os.path.exists(out_path):
-        print(f"  Skipping UMAP: {out_path} already exists")
+    if not _needs_recompute(out_path, dist_csv):
+        print(f"  Skipping UMAP: {out_path} already exists and is newer than {dist_csv}")
         data = np.load(out_path, allow_pickle=True)
         return list(data['labels']), data['embedding']
 
@@ -91,7 +119,8 @@ def get_umap_embedding(dist_csv: str, out_path: str, seed: int = 42) -> tuple[li
 def get_phate_embedding(dist_csv: str, out_path: str, seed: int = 42) -> tuple[list[str], np.ndarray]:
     '''
     Fit a 2D PHATE embedding directly on a CAJAL quantized-GW distance matrix.
-    Skips computation if the output file already exists.
+    Skips computation if the output file already exists AND is newer than
+    dist_csv; a cached embedding older than its distance matrix is refit.
 
     Inputs:
         dist_csv: path to a *_qgw_*_dists.csv file (cell or nuc), covering
@@ -103,8 +132,8 @@ def get_phate_embedding(dist_csv: str, out_path: str, seed: int = 42) -> tuple[l
         labels:    list of node identifiers '{condition}_frame_{frame}_pixel_{pixel_id}'
         embedding: (n_nodes, 2) PHATE coordinates, same row order as labels
     '''
-    if os.path.exists(out_path):
-        print(f"  Skipping PHATE: {out_path} already exists")
+    if not _needs_recompute(out_path, dist_csv):
+        print(f"  Skipping PHATE: {out_path} already exists and is newer than {dist_csv}")
         data = np.load(out_path, allow_pickle=True)
         return list(data['labels']), data['embedding']
 
