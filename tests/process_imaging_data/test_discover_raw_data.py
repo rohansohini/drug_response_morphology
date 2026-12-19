@@ -41,6 +41,34 @@ def test_discovers_tracks_by_folder_number_not_filename_number():
         shutil.rmtree(tmp_dir)
 
 
+def test_tracks_are_ordered_numerically_not_lexicographically():
+    # regression test: Cropped_XX folder names aren't zero-padded, so a
+    # plain string sort would order them 1, 10, 11, 2, 20, ... instead of
+    # 1, 2, ..., 10, 11, ..., 20 - and this order is exactly the row
+    # order load_track_table concatenates tracks in, which
+    # make_master_ids then uses (via row position) to assign every
+    # cell's globally-unique node_id. A non-numeric order here would
+    # silently misassign node_ids, and in turn (via append_labels.py)
+    # could silently attach the wrong fate label to cells from every
+    # track but the first.
+    tmp_dir = tempfile.mkdtemp()
+    try:
+        for track in [1, 2, 9, 10, 11, 20]:
+            _touch(os.path.join(tmp_dir, f'Cropped_{track}', 'track_table_01.mat'))
+            _touch(os.path.join(tmp_dir, f'Cropped_{track}', 'segmentation_info_01.mat'))
+
+        track_table_files, _ = discover_tracks(tmp_dir)
+
+        assert list(track_table_files.keys()) == [1, 2, 9, 10, 11, 20], (
+            f"expected tracks in strict numeric order [1, 2, 9, 10, 11, 20], "
+            f"got {list(track_table_files.keys())} - looks like a lexicographic "
+            f"(string) sort snuck back in"
+        )
+        print("PASS: tracks are discovered in numeric order, not lexicographic (string) order")
+    finally:
+        shutil.rmtree(tmp_dir)
+
+
 def test_skips_non_numbered_cropped_folders():
     # a scratch/non-track folder like Cropped_matlab_only can sit alongside
     # the real numbered ones (confirmed on real Quest data) - it must be
@@ -131,6 +159,7 @@ def test_raises_when_only_non_numbered_cropped_folders_exist():
 
 if __name__ == '__main__':
     test_discovers_tracks_by_folder_number_not_filename_number()
+    test_tracks_are_ordered_numerically_not_lexicographically()
     test_skips_non_numbered_cropped_folders()
     test_raises_on_missing_file_in_a_cropped_folder()
     test_raises_on_duplicate_file_in_a_cropped_folder()

@@ -20,6 +20,6 @@ dependencies:
   - umap-learn
   - pip
   - pip:
-      - cajal
+      - cajal>=2.0.3   # <2.0.3's sample_seg.cell_boundaries(only_longest=True) picks the SHORTEST contour, not the longest (fixed upstream in 2.0.3) - see shared/cajal/run_cajal.py's own comment
       - natsort
       - phate

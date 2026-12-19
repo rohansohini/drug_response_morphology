@@ -53,6 +53,12 @@ def run_cajal(
     if not needs_recompute(icdm_csv, infolder):
         print(f"  Skipping icdm computation: {icdm_csv} already exists and is up to date")
     else:
+        # only_longest=True requires cajal>=2.0.3 (pinned in environment.yml) -
+        # cajal.sample_seg.cell_boundaries sorts a cell's contours by length
+        # and takes the FIRST one; versions before 2.0.3 sort ascending and
+        # so pick the SHORTEST contour (e.g. a segmentation hole's own tiny
+        # outline, if a cell has one), not the longest - silently measuring
+        # the wrong shape with no error. 2.0.3 fixed the sort direction.
         sample_seg.compute_icdm_all(
             infolder,
             icdm_csv,

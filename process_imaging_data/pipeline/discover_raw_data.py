@@ -48,12 +48,27 @@ def discover_tracks(drug_dir: str) -> tuple[dict[int, str], dict[int, str]]:
         track_table_files:       {track_number: path to track_table_*.mat}
         segmentation_info_files: {track_number: path to segmentation_info_*.mat}
     '''
-    all_cropped_dirs = sorted(glob.glob(os.path.join(drug_dir, 'Cropped_*')))
-    cropped_dirs = [
+    all_cropped_dirs = glob.glob(os.path.join(drug_dir, 'Cropped_*'))
+    numbered_dirs = [
         d for d in all_cropped_dirs
         if re.match(r'Cropped_\d+$', os.path.basename(d))
     ]
-    assert cropped_dirs, f"no Cropped_XX (numbered) folders found under {drug_dir}"
+    assert numbered_dirs, f"no Cropped_XX (numbered) folders found under {drug_dir}"
+
+    # sort by the NUMERIC track number (1, 2, ..., 10, 11, ...), not by
+    # folder name as a string - these folder names are not zero-padded,
+    # so a plain string sort would instead give 1, 10, 11, ..., 19, 2,
+    # 20, ... This order is exactly the row order load_track_table
+    # concatenates tracks in, and make_master_ids then assigns each
+    # row's globally-unique node_id purely from its row position - so a
+    # wrong (non-numeric) track order here would silently reassign every
+    # cell's node_id, and in turn (via append_labels.py's row-position
+    # match against cloneClassification) could silently attach the wrong
+    # fate label to cells from every track but the first.
+    cropped_dirs = sorted(
+        numbered_dirs,
+        key=lambda d: int(re.match(r'Cropped_(\d+)$', os.path.basename(d)).group(1)),
+    )
 
     track_table_files       = {}
     segmentation_info_files = {}
