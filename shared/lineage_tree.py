@@ -282,6 +282,111 @@ def real_index_pairs(pairs: list[tuple[Segment, Segment]], frame_range: tuple[in
     return index_pairs
 
 
+def canonical_pair_observation(segment: Segment, frame_range: tuple[int, int], label_to_index: dict):
+    '''
+    This segment's own EARLIEST surviving (frame, distance-matrix index)
+    observation within frame_range - or None if it has no surviving
+    observation in range at all.
+
+    segment.observations is built in chronological order (see
+    build_segments), so the first entry that both falls in frame_range
+    and has a CAJAL embedding is the earliest one - used by
+    canonical_index_pairs to collapse each relative pair down to exactly
+    ONE real observation (see that function's own docstring for why).
+
+    Inputs: same as observations_in_range
+    Outputs:
+        (frame, index), or None if nothing in segment.observations survives
+    '''
+    lo, hi = frame_range
+    for frame, pixel_id in segment.observations:
+        if lo <= frame <= hi and (frame, pixel_id) in label_to_index:
+            return frame, label_to_index[(frame, pixel_id)]
+    return None
+
+
+def canonical_index_pairs(pairs: list[tuple[Segment, Segment]], frame_range: tuple[int, int],
+                           label_to_index: dict) -> list[tuple[int, int, int, int, int]]:
+    '''
+    One (index_a, index_b, frame_a, frame_b, lin_id) per TRUE relative
+    pair - each side's own EARLIEST surviving observation within
+    frame_range, NOT every surviving frame combination the way
+    real_index_pairs returns them.
+
+    This matters for significance testing: real_index_pairs turns one
+    true relationship observed across several frames each into every
+    cross-combination - a sister pair surviving in 3 frames each becomes
+    9 "pairs" - and a one-sided Mann-Whitney U test assumes every pair
+    fed into it is an independent observation. They aren't: it's the
+    same relationship measured several times, not several different
+    relationships. A simulation (fake, genuinely-unrelated sisters) found
+    this inflated the false-positive rate well above its nominal level.
+    Collapsing to ONE real observation per true pair removes that
+    inflation at the source. (real_index_pairs itself is still correct
+    for what IT'S for - showing which frames a relationship survived in
+    - just not as a set of independent test observations.)
+
+    frame_a/frame_b are returned alongside each pair's own indices so the
+    null this gets compared against can be FRAME-MATCHED to each pair
+    (see shared/pair_similarity.py's pair_distance_permutation_test) -
+    without that, a null pooled from any frame in the window would let
+    any shared drift in morphology over time (plausible across an
+    11-frame drug-response window) masquerade as a relatedness signal,
+    since a real pair is never farther apart in time than its own two
+    canonical frames.
+
+    lin_id is also carried along (both sides of a relative pair always
+    share one, by construction) so pairs can be grouped by lineage tree
+    for a cluster-level bootstrap (see
+    shared/pair_similarity.py's bootstrap_cluster_effect_size) - pairs
+    from the same tree share ancestry and aren't independent of each
+    other either, which a plain per-pair test doesn't account for.
+
+    A pair missing a surviving observation on either side (frame_range
+    excludes it, or it never got CAJAL-sampled) is dropped entirely.
+
+    Inputs:
+        pairs:          [(segment_a, segment_b), ...] - e.g. from find_relative_pairs
+        frame_range:    (lo, hi) frame numbers, inclusive
+        label_to_index: see observations_in_range
+    Outputs:
+        index_pairs: [(index_a, index_b, frame_a, frame_b, lin_id), ...] -
+                     one entry per relationship with a surviving
+                     observation on both sides
+    '''
+    index_pairs = []
+    for segment_a, segment_b in pairs:
+        obs_a = canonical_pair_observation(segment_a, frame_range, label_to_index)
+        obs_b = canonical_pair_observation(segment_b, frame_range, label_to_index)
+        if obs_a is None or obs_b is None:
+            continue
+        frame_a, idx_a = obs_a
+        frame_b, idx_b = obs_b
+        assert segment_a.lin_id == segment_b.lin_id, "a relative pair must never cross between two different lin_ids"
+        index_pairs.append((idx_a, idx_b, frame_a, frame_b, segment_a.lin_id))
+    return index_pairs
+
+
+def pool_by_frame(label_to_index: dict, frame_range: tuple[int, int]) -> dict[int, list[int]]:
+    '''
+    Every CAJAL-embedded cell within a frame range, grouped by its own
+    frame - a FRAME-MATCHED null (see pair_distance_permutation_test) is
+    drawn one frame's own cells at a time from this, rather than
+    pool_in_range's single frame-agnostic pool.
+
+    Inputs: same as pool_in_range
+    Outputs:
+        {frame: [idx, ...]} - every embedded cell's distance-matrix
+        index, grouped by frame, restricted to frame_range
+    '''
+    lo, hi = frame_range
+    by_frame: dict[int, list[int]] = {}
+    for (frame, pixel_id), idx in label_to_index.items():
+        if lo <= frame <= hi:
+            by_frame.setdefault(frame, []).append(idx)
+    return by_frame
+
+
 def pool_in_range(label_to_index: dict, frame_range: tuple[int, int]) -> list[int]:
     '''Every CAJAL-embedded cell (any lineage relationship) within a frame range - a null distribution is drawn from this.'''
     lo, hi = frame_range

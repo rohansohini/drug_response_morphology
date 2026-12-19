@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 from shared.lineage_tree import (
     build_segments, find_sister_pairs, find_cousin_pairs, find_relative_pairs,
     observations_in_range, real_index_pairs, pool_in_range,
+    canonical_pair_observation, canonical_index_pairs, pool_by_frame,
 )
 
 
@@ -297,6 +298,70 @@ def test_pool_in_range_filters_by_frame_only():
     print("PASS: pool_in_range keeps every embedded cell within a frame range, regardless of lineage")
 
 
+def test_canonical_pair_observation_picks_the_earliest_surviving_frame():
+    df = make_df([
+        (1, 1, 1, 0, 1),
+        (1, 2, 2, 1, 1), (1, 3, 3, 2, 1), (1, 4, 4, 3, 1),   # one continuing segment, frames 1-4
+    ])
+    segment = build_segments(df)[0]
+
+    # frame 2 missing from label_to_index (never CAJAL-sampled) - the
+    # earliest SURVIVING frame is 3, not 1 (outside frame_range) or 2
+    label_to_index = {(1, 1): 0, (3, 1): 1, (4, 1): 2}
+    assert canonical_pair_observation(segment, (2, 4), label_to_index) == (3, 1)
+
+    # nothing survives in range at all
+    assert canonical_pair_observation(segment, (10, 20), label_to_index) is None
+    print("PASS: canonical_pair_observation picks the earliest surviving (in-range, CAJAL-embedded) frame")
+
+
+def test_canonical_index_pairs_collapses_each_relationship_to_one_observation():
+    # same setup as test_real_index_pairs_cross_combines_surviving_observations_on_both_sides:
+    # A and B each survive in frames 3 AND 4 - real_index_pairs would give
+    # 4 "pairs" from this ONE relationship; canonical_index_pairs must
+    # give exactly 1, using each side's EARLIEST surviving frame (3)
+    df = make_df([
+        (1, 1, 1, 0, 1),
+        (1, 2, 2, 1, 1), (1, 2, 3, 1, 2),            # A, B (the one division)
+        (1, 3, 4, 2, 10), (1, 3, 5, 3, 20),          # A, B both keep tracking into frame 3
+        (1, 4, 6, 4, 10), (1, 4, 7, 5, 20),          # ... and frame 4
+    ])
+    segments = build_segments(df)
+    sister_pairs = find_sister_pairs(segments)
+    assert len(sister_pairs) == 1
+
+    label_to_index = {(3, 10): 0, (4, 10): 1, (3, 20): 2, (4, 20): 3}
+
+    pairs = canonical_index_pairs(sister_pairs, (3, 4), label_to_index)
+    assert pairs == [(0, 2, 3, 3, 1)], (
+        f"expected exactly ONE entry (A's frame-3 index, B's frame-3 index, frame 3, frame 3, lin_id 1), "
+        f"not every frame combination, got {pairs}"
+    )
+    print("PASS: canonical_index_pairs collapses one true relationship with many surviving frame combinations down to exactly one observation")
+
+
+def test_canonical_index_pairs_drops_a_pair_missing_either_side():
+    df = make_df([
+        (1, 1, 1, 0, 1),
+        (1, 2, 2, 1, 1), (1, 2, 3, 1, 2),
+    ])
+    segments = build_segments(df)
+    sister_pairs = find_sister_pairs(segments)
+
+    label_to_index = {(2, 1): 0}   # only A's observation survived, not B's
+    assert canonical_index_pairs(sister_pairs, (1, 2), label_to_index) == []
+    print("PASS: canonical_index_pairs drops a pair with no surviving observation on one side")
+
+
+def test_pool_by_frame_groups_by_frame_and_respects_range():
+    label_to_index = {(1, 1): 0, (1, 2): 1, (2, 1): 2, (3, 1): 3}
+    pools = pool_by_frame(label_to_index, (1, 2))
+    assert sorted(pools[1]) == [0, 1]
+    assert pools[2] == [2]
+    assert 3 not in pools, "frame 3 is outside the requested range, should not appear at all"
+    print("PASS: pool_by_frame groups embedded cells by their own frame, restricted to the given range")
+
+
 def test_division_with_more_than_two_daughters_raises_clearly():
     df = make_df([
         (1, 1, 1, 0, 1),
@@ -341,6 +406,10 @@ if __name__ == '__main__':
     test_observations_in_range_filters_by_frame_and_cajal_survival()
     test_real_index_pairs_cross_combines_surviving_observations_on_both_sides()
     test_pool_in_range_filters_by_frame_only()
+    test_canonical_pair_observation_picks_the_earliest_surviving_frame()
+    test_canonical_index_pairs_collapses_each_relationship_to_one_observation()
+    test_canonical_index_pairs_drops_a_pair_missing_either_side()
+    test_pool_by_frame_groups_by_frame_and_respects_range()
     test_division_with_more_than_two_daughters_raises_clearly()
     test_predecessor_appearing_after_successor_raises_clearly()
     print("\nAll tests passed.")

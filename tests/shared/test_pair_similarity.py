@@ -9,7 +9,9 @@ import matplotlib
 matplotlib.use('Agg')
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
-from shared.pair_similarity import pair_distance_permutation_test, plot_pair_similarity_test
+from shared.pair_similarity import (
+    pair_distance_permutation_test, bootstrap_cluster_effect_size, plot_pair_similarity_test,
+)
 
 
 def make_distance_matrix(n, rng):
@@ -23,13 +25,14 @@ def test_real_pairs_much_closer_than_pool_give_a_small_p_value():
     rng = np.random.default_rng(0)
     n = 50
     dist = make_distance_matrix(n, rng) + 0.5   # pool-wide distances are all >= 0.5 (off-diagonal)
-    # make a handful of pairs artificially very close (near 0) - "sisters"
-    real_pairs = [(0, 1), (2, 3), (4, 5), (6, 7)]
-    for i, j in real_pairs:
-        dist[i, j] = dist[j, i] = 0.01
+    # make a handful of pairs artificially very close (near 0) - "sisters" - all in frame 1
+    canonical_pairs = [(0, 1, 1, 1, 0), (2, 3, 1, 1, 1), (4, 5, 1, 1, 2), (6, 7, 1, 1, 3)]
+    for idx_a, idx_b, *_ in canonical_pairs:
+        dist[idx_a, idx_b] = dist[idx_b, idx_a] = 0.01
+    pool_by_frame_dict = {1: list(range(n))}
 
     observed_distances, null_distances, p_value, effect_size = pair_distance_permutation_test(
-        dist, pool_indices=np.arange(n), real_pairs=real_pairs, n_null_samples=2000, seed=1,
+        dist, canonical_pairs, pool_by_frame_dict, n_null_per_pair=500, seed=1,
     )
 
     assert observed_distances.shape == (4,)
@@ -45,12 +48,13 @@ def test_real_pairs_much_farther_than_pool_give_a_large_p_value():
     rng = np.random.default_rng(0)
     n = 50
     dist = make_distance_matrix(n, rng) * 0.1   # pool-wide distances are small
-    real_pairs = [(0, 1), (2, 3), (4, 5), (6, 7)]
-    for i, j in real_pairs:
-        dist[i, j] = dist[j, i] = 5.0   # artificially far apart
+    canonical_pairs = [(0, 1, 1, 1, 0), (2, 3, 1, 1, 1), (4, 5, 1, 1, 2), (6, 7, 1, 1, 3)]
+    for idx_a, idx_b, *_ in canonical_pairs:
+        dist[idx_a, idx_b] = dist[idx_b, idx_a] = 5.0   # artificially far apart
+    pool_by_frame_dict = {1: list(range(n))}
 
     observed_distances, null_distances, p_value, effect_size = pair_distance_permutation_test(
-        dist, pool_indices=np.arange(n), real_pairs=real_pairs, n_null_samples=2000, seed=1,
+        dist, canonical_pairs, pool_by_frame_dict, n_null_per_pair=500, seed=1,
     )
 
     assert (observed_distances > 4.0).all()
@@ -70,9 +74,10 @@ def test_null_never_includes_a_self_pair_zero_distance():
     n = 4   # small pool -> frequent collisions if unguarded
     dist = make_distance_matrix(n, rng) + 1.0   # every off-diagonal distance >= 1.0
     np.fill_diagonal(dist, 0.0)
+    pool_by_frame_dict = {1: list(range(n))}
 
     _, null_distances, _, _ = pair_distance_permutation_test(
-        dist, pool_indices=np.arange(n), real_pairs=[(0, 1)], n_null_samples=500, seed=2,
+        dist, [(0, 1, 1, 1, 0)], pool_by_frame_dict, n_null_per_pair=500, seed=2,
     )
 
     assert (null_distances >= 1.0).all(), (
@@ -80,6 +85,123 @@ def test_null_never_includes_a_self_pair_zero_distance():
         "a self-pair (distance 0) was likely included instead of being redrawn"
     )
     print("PASS: the null never silently includes a zero-distance self-pair, even with a tiny pool")
+
+
+def test_null_is_frame_matched_not_pooled_across_all_frames():
+    # regression test for the time/field-of-view confound: frame 1's
+    # cells are all clustered tightly together, frame 2's are spread far
+    # apart - a real pair living in frame 1 must draw its null ONLY from
+    # frame 1 (tight distances), never from frame 2 (loose distances),
+    # and vice versa - a frame-agnostic pooled null would mix the two
+    n = 20
+    dist = np.zeros((2 * n, 2 * n))
+    # frame-1 cells: indices 0..n-1, all within 0.0-0.1 of each other
+    rng = np.random.default_rng(0)
+    for i in range(n):
+        for j in range(n):
+            if i != j:
+                dist[i, j] = 0.05 + rng.random() * 0.01
+    # frame-2 cells: indices n..2n-1, all within 9.0-10.0 of each other
+    for i in range(n, 2 * n):
+        for j in range(n, 2 * n):
+            if i != j:
+                dist[i, j] = 9.0 + rng.random() * 0.5
+    dist = (dist + dist.T) / 2
+    np.fill_diagonal(dist, 0)
+
+    pool_by_frame_dict = {1: list(range(n)), 2: list(range(n, 2 * n))}
+
+    # one real pair entirely within frame 1
+    frame1_pair = [(0, 1, 1, 1, 0)]
+    _, null_frame1, _, _ = pair_distance_permutation_test(dist, frame1_pair, pool_by_frame_dict, n_null_per_pair=200, seed=3)
+    assert null_frame1.max() < 1.0, f"frame-1 pair's null must be drawn only from frame 1's tight distances, got max {null_frame1.max()}"
+
+    # one real pair entirely within frame 2
+    frame2_pair = [(n, n + 1, 2, 2, 0)]
+    _, null_frame2, _, _ = pair_distance_permutation_test(dist, frame2_pair, pool_by_frame_dict, n_null_per_pair=200, seed=3)
+    assert null_frame2.min() > 1.0, f"frame-2 pair's null must be drawn only from frame 2's loose distances, got min {null_frame2.min()}"
+
+    print("PASS: the null is frame-matched to each real pair's own frame(s), not pooled across the whole window")
+
+
+def test_bootstrap_cluster_effect_size_ci_excludes_zero_for_a_real_effect():
+    rng = np.random.default_rng(0)
+    n = 100
+    dist = make_distance_matrix(n, rng) + 1.0
+    canonical_pairs = []
+    idx = 0
+    for lin_id in range(20):
+        dist[idx, idx + 1] = dist[idx + 1, idx] = 0.1 + rng.random() * 0.05
+        canonical_pairs.append((idx, idx + 1, 1, 1, lin_id))
+        idx += 2
+    pool_by_frame_dict = {1: list(range(n))}
+
+    effect_sizes = bootstrap_cluster_effect_size(dist, canonical_pairs, pool_by_frame_dict, n_null_per_pair=50, n_bootstrap=500, seed=1)
+    ci_low, ci_high = np.percentile(effect_sizes, [2.5, 97.5])
+    assert ci_low > 0, f"expected a bootstrap CI entirely above 0 for a clear real effect, got [{ci_low}, {ci_high}]"
+    print("PASS: bootstrap_cluster_effect_size gives a CI excluding 0 for a clear real effect")
+
+
+def test_bootstrap_cluster_effect_size_ci_includes_zero_for_no_effect():
+    rng = np.random.default_rng(0)
+    n = 100
+    dist = make_distance_matrix(n, rng) + 1.0   # no artificial closeness injected anywhere
+    canonical_pairs = [(2 * i, 2 * i + 1, 1, 1, i) for i in range(20)]
+    pool_by_frame_dict = {1: list(range(n))}
+
+    effect_sizes = bootstrap_cluster_effect_size(dist, canonical_pairs, pool_by_frame_dict, n_null_per_pair=50, n_bootstrap=500, seed=1)
+    ci_low, ci_high = np.percentile(effect_sizes, [2.5, 97.5])
+    assert ci_low < 0 < ci_high, f"expected a bootstrap CI spanning 0 when there's no real effect, got [{ci_low}, {ci_high}]"
+    print("PASS: bootstrap_cluster_effect_size gives a CI spanning 0 when there's no real effect")
+
+
+def test_bootstrap_cluster_effect_size_is_more_variable_when_pairs_cluster_in_fewer_lineages():
+    # 20 pairs total, either as 20 independent lineages (1 pair each, its
+    # own independently-drawn distance) or as 4 lineages of 5 pairs each
+    # - WITHIN a "few lineages" group, all 5 pairs share the exact SAME
+    # (independently-drawn, per-lineage) distance, so there are really
+    # only 4 independent pieces of information there, just each repeated
+    # 5 times. Resampling by lin_id should correctly reflect that (an
+    # effective sample size of 4, not 20), giving a noticeably WIDER
+    # bootstrap spread than the 20-independent-lineages case - confirming
+    # resampling actually groups by lin_id rather than treating every
+    # pair as independently resample-able (which would show similar
+    # variability in both cases, since both have 20 raw pairs).
+    n_pairs = 20
+    n = 2 * n_pairs
+    pool_by_frame_dict = {1: list(range(n))}
+
+    rng = np.random.default_rng(0)
+    dist_many = make_distance_matrix(n, rng) + 2.0
+    pairs_many = []
+    for i in range(n_pairs):
+        d = 1.0 + rng.normal(0, 0.3)
+        dist_many[2 * i, 2 * i + 1] = dist_many[2 * i + 1, 2 * i] = d
+        pairs_many.append((2 * i, 2 * i + 1, 1, 1, i))
+
+    rng = np.random.default_rng(0)
+    dist_few = make_distance_matrix(n, rng) + 2.0
+    pairs_few = []
+    rng_lineage = np.random.default_rng(1)
+    n_lineages_few = 4
+    pairs_per_lineage = n_pairs // n_lineages_few
+    for lin_id in range(n_lineages_few):
+        d = 1.0 + rng_lineage.normal(0, 0.3)
+        for k in range(pairs_per_lineage):
+            i = lin_id * pairs_per_lineage + k
+            dist_few[2 * i, 2 * i + 1] = dist_few[2 * i + 1, 2 * i] = d
+            pairs_few.append((2 * i, 2 * i + 1, 1, 1, lin_id))
+
+    es_many = bootstrap_cluster_effect_size(dist_many, pairs_many, pool_by_frame_dict, n_null_per_pair=50, n_bootstrap=1000, seed=5)
+    es_few = bootstrap_cluster_effect_size(dist_few, pairs_few, pool_by_frame_dict, n_null_per_pair=50, n_bootstrap=1000, seed=5)
+
+    assert es_few.std() > es_many.std() * 1.3, (
+        f"expected notably MORE bootstrap variability when the same 20 pairs are clustered into just "
+        f"4 lineages (std={es_few.std():.4f}) than when spread across 20 independent lineages "
+        f"(std={es_many.std():.4f}) - resampling should be grouping by lin_id (effective sample size "
+        f"4, not 20), not treating every pair as independently resample-able"
+    )
+    print("PASS: bootstrap_cluster_effect_size is more variable when the same pairs cluster into fewer lineages")
 
 
 def test_plot_pair_similarity_test_runs_with_multiple_markers():
@@ -142,6 +264,10 @@ if __name__ == '__main__':
     test_real_pairs_much_closer_than_pool_give_a_small_p_value()
     test_real_pairs_much_farther_than_pool_give_a_large_p_value()
     test_null_never_includes_a_self_pair_zero_distance()
+    test_null_is_frame_matched_not_pooled_across_all_frames()
+    test_bootstrap_cluster_effect_size_ci_excludes_zero_for_a_real_effect()
+    test_bootstrap_cluster_effect_size_ci_includes_zero_for_no_effect()
+    test_bootstrap_cluster_effect_size_is_more_variable_when_pairs_cluster_in_fewer_lineages()
     test_plot_pair_similarity_test_runs_with_multiple_markers()
     test_plot_pair_similarity_test_draws_one_violin_per_distribution_with_no_legend()
     test_plot_pair_similarity_test_rejects_too_many_labels()
