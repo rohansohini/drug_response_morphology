@@ -3,32 +3,42 @@ import matplotlib.pyplot as plt
 from scipy.stats import mannwhitneyu
 
 
-def _draw_frame_matched_null(dist_matrix: np.ndarray, canonical_pairs, pool_by_frame_dict: dict,
-                              n_null_per_pair: int, rng: np.random.Generator) -> np.ndarray:
+def _draw_matched_null(dist_matrix: np.ndarray, canonical_pairs, pool_by_frame_and_age_dict: dict,
+                        n_null_per_pair: int, rng: np.random.Generator) -> np.ndarray:
     '''
-    For each canonical pair's own (frame_a, frame_b), draw n_null_per_pair
-    individual frame-matched random-pair distances (one side drawn from
-    frame_a's own pool, the other from frame_b's) - grouped by distinct
-    (frame_a, frame_b) combination rather than looped one pair at a time,
-    since many pairs typically share the same frame combination and a
-    vectorized draw per GROUP is far cheaper than one per pair (this
-    matters most inside bootstrap_cluster_effect_size, which redraws the
-    whole null many times over).
+    For each canonical pair's own (frame_a, age_a) and (frame_b, age_b),
+    draw n_null_per_pair individual frame-AND-age-matched random-pair
+    distances (one side drawn from (frame_a, age_a)'s own pool, the
+    other from (frame_b, age_b)'s) - grouped by distinct 4-tuple rather
+    than looped one pair at a time, since many pairs typically share the
+    same (frame, age) combination and a vectorized draw per GROUP is far
+    cheaper than one per pair (this matters most inside
+    bootstrap_cluster_effect_size, which redraws the whole null many
+    times over).
+
+    Matching on age as well as frame matters because a sister pair's own
+    canonical observation is usually right at their shared division (age
+    0 for both) - a null drawn from "everyone in that frame" would mix
+    in cells at every OTHER age since their own last division, and if
+    morphology drifts with age-since-division, age-synchronized sisters
+    would look more alike than an age-mixed random pair even with zero
+    real inherited similarity (see canonical_index_pairs' own docstring).
 
     A drawn pair where both sides land on the SAME cell has distance 0 by
     definition, which would bias the null downward - only possible when
-    frame_a == frame_b (pool_a and pool_b are otherwise disjoint, since
-    an index belongs to exactly one frame) - redraw just those positions.
+    (frame_a, age_a) == (frame_b, age_b) (pool_a and pool_b are otherwise
+    disjoint, since an index belongs to exactly one (frame, age) bucket)
+    - redraw just those positions.
     '''
-    pairs_by_frame_combo: dict[tuple[int, int], int] = {}
-    for idx_a, idx_b, frame_a, frame_b, *_ in canonical_pairs:
-        key = (frame_a, frame_b)
-        pairs_by_frame_combo[key] = pairs_by_frame_combo.get(key, 0) + 1
+    pairs_by_bucket_combo: dict[tuple[tuple[int, int], tuple[int, int]], int] = {}
+    for idx_a, idx_b, frame_a, frame_b, age_a, age_b, *_ in canonical_pairs:
+        key = ((frame_a, age_a), (frame_b, age_b))
+        pairs_by_bucket_combo[key] = pairs_by_bucket_combo.get(key, 0) + 1
 
     null_distances_parts = []
-    for (frame_a, frame_b), count in pairs_by_frame_combo.items():
-        pool_a = np.asarray(pool_by_frame_dict[frame_a])
-        pool_b = np.asarray(pool_by_frame_dict[frame_b])
+    for (bucket_a, bucket_b), count in pairs_by_bucket_combo.items():
+        pool_a = np.asarray(pool_by_frame_and_age_dict[bucket_a])
+        pool_b = np.asarray(pool_by_frame_and_age_dict[bucket_b])
         n_draws = count * n_null_per_pair
         a = rng.choice(pool_a, size=n_draws)
         b = rng.choice(pool_b, size=n_draws)
@@ -41,17 +51,18 @@ def _draw_frame_matched_null(dist_matrix: np.ndarray, canonical_pairs, pool_by_f
     return np.concatenate(null_distances_parts) if null_distances_parts else np.array([])
 
 
-def pair_distance_permutation_test(dist_matrix: np.ndarray, canonical_pairs: list[tuple[int, int, int, int, int]],
-                                    pool_by_frame_dict: dict, n_null_per_pair: int = 100,
+def pair_distance_permutation_test(dist_matrix: np.ndarray, canonical_pairs: list[tuple[int, int, int, int, int, int, int]],
+                                    pool_by_frame_and_age_dict: dict, n_null_per_pair: int = 100,
                                     seed: int = 42) -> tuple[np.ndarray, np.ndarray, float, float]:
     '''
     Test whether a given set of real pairs (e.g. sister cell pairs, or
     cousin cell pairs) are morphologically more similar than a random
-    pair drawn from the SAME FRAMES those real pairs actually came from -
-    by comparing the FULL distribution of real pairs' own distances
-    against a null distribution of INDIVIDUAL frame-matched random-pair
-    distances, via a one-sided Mann-Whitney U test (are real distances
-    stochastically SMALLER than random-pair distances).
+    pair drawn from the SAME FRAME AND AGE those real pairs actually came
+    from - by comparing the FULL distribution of real pairs' own
+    distances against a null distribution of INDIVIDUAL frame-and-age-
+    matched random-pair distances, via a one-sided Mann-Whitney U test
+    (are real distances stochastically SMALLER than random-pair
+    distances).
 
     `canonical_pairs` (from shared.lineage_tree.canonical_index_pairs)
     gives exactly ONE observation per true relationship - not every
@@ -62,14 +73,25 @@ def pair_distance_permutation_test(dist_matrix: np.ndarray, canonical_pairs: lis
     independence, and a sister pair observed across several frames each
     is not several independent sister pairs).
 
-    The null is FRAME-MATCHED: each real pair's own frame_a/frame_b picks
-    which frame the corresponding null draws come from, rather than
-    pooling the null from any frame in the window. Without this, a real
-    pair (born together, imaged in the same field at the same time)
-    would be compared against a null that could include any shared
-    drift in morphology over time as if it were a relatedness signal -
-    a simulation (no real inherited similarity, only a shared drift
-    over time) found this alone could produce a spurious effect.
+    The null is FRAME-AND-AGE-MATCHED: each real pair's own
+    (frame_a, age_a)/(frame_b, age_b) picks which (frame, age) bucket the
+    corresponding null draws come from, rather than pooling the null
+    from any frame in the window, or from every age within a frame.
+    Two confounds, independently ruled out this way:
+      - FRAME: without frame-matching, a real pair (born together,
+        imaged in the same field at the same time) would be compared
+        against a null that could include any shared drift in
+        morphology over time as if it were a relatedness signal - a
+        simulation (no real inherited similarity, only a shared drift
+        over time) found this alone could produce a spurious effect.
+      - AGE (frames since each side's own last division, see
+        canonical_index_pairs): a sister pair's canonical observation is
+        usually right at their shared division (age 0 for both) - a
+        null drawn from "everyone in that frame" regardless of age would
+        mix in cells at every other age since their own last division,
+        and if morphology drifts with age-since-division, age-
+        synchronized sisters would look more alike than an age-mixed
+        random pair even with zero real inherited similarity.
 
     This still doesn't account for a DIFFERENT kind of non-independence:
     pairs from the SAME lineage tree share ancestry (a cell can be
@@ -83,25 +105,29 @@ def pair_distance_permutation_test(dist_matrix: np.ndarray, canonical_pairs: lis
     a p-value isn't (see plot_pair_similarity_test).
 
     Inputs:
-        dist_matrix:        (n, n) morphological distance matrix (e.g.
-                            CAJAL GW distances) - NOT a UMAP/PHATE
-                            projection, which distorts distances
-        canonical_pairs:    [(idx_a, idx_b, frame_a, frame_b, lin_id), ...]
-                            from shared.lineage_tree.canonical_index_pairs -
-                            the actual sister (or cousin) pairs, one
-                            observation per relationship
-        pool_by_frame_dict: {frame: [idx, ...]} from
-                            shared.lineage_tree.pool_by_frame - every
-                            embedded cell within the frame range being
-                            tested, grouped by its own frame
-        n_null_per_pair:    number of frame-matched random pairs drawn
-                            PER real pair, pooled into one null
-                            distribution
-        seed:               RNG seed, for reproducibility
+        dist_matrix:                (n, n) morphological distance matrix
+                                    (e.g. CAJAL GW distances) - NOT a
+                                    UMAP/PHATE projection, which distorts
+                                    distances
+        canonical_pairs:            [(idx_a, idx_b, frame_a, frame_b,
+                                    age_a, age_b, lin_id), ...] from
+                                    shared.lineage_tree.canonical_index_pairs -
+                                    the actual sister (or cousin) pairs,
+                                    one observation per relationship
+        pool_by_frame_and_age_dict: {(frame, age): [idx, ...]} from
+                                    shared.lineage_tree.pool_by_frame_and_age -
+                                    every embedded cell within the frame
+                                    range being tested, grouped by its
+                                    own (frame, age-since-last-division)
+        n_null_per_pair:            number of frame-and-age-matched
+                                    random pairs drawn PER real pair,
+                                    pooled into one null distribution
+        seed:                        RNG seed, for reproducibility
     Outputs:
         observed_distances: (len(canonical_pairs),) the real pairs' own distances
         null_distances:      (len(canonical_pairs) * n_null_per_pair,)
-                             frame-matched individual random-pair distances
+                             frame-and-age-matched individual random-pair
+                             distances
         p_value:              one-sided Mann-Whitney U p-value (alternative=
                               'less') - small means the real pairs are
                               consistently more similar than a random
@@ -116,7 +142,7 @@ def pair_distance_permutation_test(dist_matrix: np.ndarray, canonical_pairs: lis
     observed_distances = np.array([dist_matrix[idx_a, idx_b] for idx_a, idx_b, *_ in canonical_pairs])
 
     rng = np.random.default_rng(seed)
-    null_distances = _draw_frame_matched_null(dist_matrix, canonical_pairs, pool_by_frame_dict, n_null_per_pair, rng)
+    null_distances = _draw_matched_null(dist_matrix, canonical_pairs, pool_by_frame_and_age_dict, n_null_per_pair, rng)
 
     result = mannwhitneyu(observed_distances, null_distances, alternative='less')
     p_value = result.pvalue
@@ -124,8 +150,8 @@ def pair_distance_permutation_test(dist_matrix: np.ndarray, canonical_pairs: lis
     return observed_distances, null_distances, p_value, effect_size
 
 
-def bootstrap_cluster_effect_size(dist_matrix: np.ndarray, canonical_pairs: list[tuple[int, int, int, int, int]],
-                                   pool_by_frame_dict: dict, n_null_per_pair: int = 100,
+def bootstrap_cluster_effect_size(dist_matrix: np.ndarray, canonical_pairs: list[tuple[int, int, int, int, int, int, int]],
+                                   pool_by_frame_and_age_dict: dict, n_null_per_pair: int = 100,
                                    n_bootstrap: int = 2000, seed: int = 42) -> np.ndarray:
     '''
     Bootstrap distribution of the rank-biserial effect size, resampling
@@ -134,23 +160,24 @@ def bootstrap_cluster_effect_size(dist_matrix: np.ndarray, canonical_pairs: list
 
     pair_distance_permutation_test already fixes two sources of
     non-independence (one observation per relationship, and a
-    frame-matched null), but pairs from the SAME lineage tree still
-    share ancestry - a cell can be sister to one sibling and cousin to
-    several others, all within one tree - and a plain per-pair test
-    doesn't account for that correlation. Resampling at the TREE level
-    (not the pair level) is what correctly handles it: a bootstrap draw
-    either includes or excludes an entire tree's own pairs together,
-    never splits them up, so any within-tree correlation is preserved
-    rather than broken the way resampling individual pairs would.
+    frame-and-age-matched null), but pairs from the SAME lineage tree
+    still share ancestry - a cell can be sister to one sibling and
+    cousin to several others, all within one tree - and a plain per-pair
+    test doesn't account for that correlation. Resampling at the TREE
+    level (not the pair level) is what correctly handles it: a bootstrap
+    draw either includes or excludes an entire tree's own pairs
+    together, never splits them up, so any within-tree correlation is
+    preserved rather than broken the way resampling individual pairs
+    would.
 
     Used to get a confidence interval on the effect size that properly
     accounts for this - e.g. a 95% CI excluding 0 is a formally
     justified "these cells are more related than chance" conclusion.
 
     Inputs:
-        dist_matrix, pool_by_frame_dict, n_null_per_pair: see pair_distance_permutation_test
+        dist_matrix, pool_by_frame_and_age_dict, n_null_per_pair: see pair_distance_permutation_test
         canonical_pairs: from shared.lineage_tree.canonical_index_pairs -
-                         must carry each pair's own lin_id (its 5th element)
+                         must carry each pair's own lin_id (its last element)
         n_bootstrap:     number of bootstrap resamples
         seed:            RNG seed, for reproducibility
     Outputs:
@@ -176,7 +203,7 @@ def bootstrap_cluster_effect_size(dist_matrix: np.ndarray, canonical_pairs: list
             continue
 
         observed_distances = np.array([dist_matrix[idx_a, idx_b] for idx_a, idx_b, *_ in resampled_pairs])
-        null_distances = _draw_frame_matched_null(dist_matrix, resampled_pairs, pool_by_frame_dict, n_null_per_pair, rng)
+        null_distances = _draw_matched_null(dist_matrix, resampled_pairs, pool_by_frame_and_age_dict, n_null_per_pair, rng)
         if len(null_distances) == 0:
             continue
 
@@ -193,7 +220,7 @@ def plot_pair_similarity_test(observed: dict[str, tuple[np.ndarray, np.ndarray, 
     'cousins') contributes a PAIR of violins - its own null (frame-
     matched random pairs) and its own real distances - side by side,
     not overlaid, and NOT sharing a single null across groups: the null
-    is frame-matched to each group's own real pairs' frames (see
+    is frame-and-age-matched to each group's own real pairs (see
     pair_distance_permutation_test), which generally differ from one
     group to the next (sisters' and cousins' own frame combinations
     aren't the same), so there's no longer one shared null that would

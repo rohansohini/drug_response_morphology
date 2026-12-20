@@ -10,7 +10,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 from shared.lineage_tree import (
     build_segments, find_sister_pairs, find_cousin_pairs, find_relative_pairs,
     observations_in_range, real_index_pairs, pool_in_range,
-    canonical_pair_observation, canonical_index_pairs, pool_by_frame,
+    canonical_pair_observation, canonical_index_pairs,
+    build_age_by_cell, pool_by_frame_and_age,
 )
 
 
@@ -306,20 +307,42 @@ def test_canonical_pair_observation_picks_the_earliest_surviving_frame():
     segment = build_segments(df)[0]
 
     # frame 2 missing from label_to_index (never CAJAL-sampled) - the
-    # earliest SURVIVING frame is 3, not 1 (outside frame_range) or 2
+    # earliest SURVIVING frame is 3, not 1 (outside frame_range) or 2.
+    # The segment's true birth frame is 1, so age at frame 3 is 2.
     label_to_index = {(1, 1): 0, (3, 1): 1, (4, 1): 2}
-    assert canonical_pair_observation(segment, (2, 4), label_to_index) == (3, 1)
+    assert canonical_pair_observation(segment, (2, 4), label_to_index) == (3, 2, 1)
 
     # nothing survives in range at all
     assert canonical_pair_observation(segment, (10, 20), label_to_index) is None
-    print("PASS: canonical_pair_observation picks the earliest surviving (in-range, CAJAL-embedded) frame")
+    print("PASS: canonical_pair_observation picks the earliest surviving (in-range, CAJAL-embedded) frame, with its age since birth")
+
+
+def test_canonical_pair_observation_age_is_zero_right_at_birth():
+    # a fresh division: both daughters' first row IS their birth frame -
+    # age must be 0 there, the common case canonical_index_pairs relies
+    # on for age-matching a sister pair's null
+    df = make_df([
+        (1, 1, 1, 0, 1),
+        (1, 2, 2, 1, 1), (1, 2, 3, 1, 2),   # daughters A, B born at frame 2
+        (1, 3, 4, 2, 1), (1, 3, 5, 3, 2),   # both continue into frame 3 (age 1 there)
+    ])
+    segments = build_segments(df)
+    a, b = find_sister_pairs(segments)[0]
+    label_to_index = {(2, 1): 0, (2, 2): 1, (3, 1): 2, (3, 2): 3}
+
+    assert canonical_pair_observation(a, (2, 3), label_to_index)[:2] == (2, 0)
+    assert canonical_pair_observation(b, (2, 3), label_to_index)[:2] == (2, 0)
+    # if frame 2 weren't available, the earliest surviving frame (3) is age 1, not 0
+    assert canonical_pair_observation(a, (3, 3), label_to_index)[:2] == (3, 1)
+    print("PASS: a cell's age is 0 right at its own birth frame, and counts up from there")
 
 
 def test_canonical_index_pairs_collapses_each_relationship_to_one_observation():
     # same setup as test_real_index_pairs_cross_combines_surviving_observations_on_both_sides:
     # A and B each survive in frames 3 AND 4 - real_index_pairs would give
     # 4 "pairs" from this ONE relationship; canonical_index_pairs must
-    # give exactly 1, using each side's EARLIEST surviving frame (3)
+    # give exactly 1, using each side's EARLIEST surviving frame (3).
+    # A and B were both born at frame 2, so their age at frame 3 is 1.
     df = make_df([
         (1, 1, 1, 0, 1),
         (1, 2, 2, 1, 1), (1, 2, 3, 1, 2),            # A, B (the one division)
@@ -333,9 +356,9 @@ def test_canonical_index_pairs_collapses_each_relationship_to_one_observation():
     label_to_index = {(3, 10): 0, (4, 10): 1, (3, 20): 2, (4, 20): 3}
 
     pairs = canonical_index_pairs(sister_pairs, (3, 4), label_to_index)
-    assert pairs == [(0, 2, 3, 3, 1)], (
-        f"expected exactly ONE entry (A's frame-3 index, B's frame-3 index, frame 3, frame 3, lin_id 1), "
-        f"not every frame combination, got {pairs}"
+    assert pairs == [(0, 2, 3, 3, 1, 1, 1)], (
+        f"expected exactly ONE entry (A's frame-3 index, B's frame-3 index, frame 3, frame 3, "
+        f"age 1, age 1, lin_id 1), not every frame combination, got {pairs}"
     )
     print("PASS: canonical_index_pairs collapses one true relationship with many surviving frame combinations down to exactly one observation")
 
@@ -353,13 +376,54 @@ def test_canonical_index_pairs_drops_a_pair_missing_either_side():
     print("PASS: canonical_index_pairs drops a pair with no surviving observation on one side")
 
 
-def test_pool_by_frame_groups_by_frame_and_respects_range():
-    label_to_index = {(1, 1): 0, (1, 2): 1, (2, 1): 2, (3, 1): 3}
-    pools = pool_by_frame(label_to_index, (1, 2))
-    assert sorted(pools[1]) == [0, 1]
-    assert pools[2] == [2]
-    assert 3 not in pools, "frame 3 is outside the requested range, should not appear at all"
-    print("PASS: pool_by_frame groups embedded cells by their own frame, restricted to the given range")
+def test_build_age_by_cell_counts_frames_since_each_segments_own_birth():
+    df = make_df([
+        (1, 1, 1, 0, 1),
+        (1, 2, 2, 1, 1), (1, 2, 3, 1, 2),            # A, B born at frame 2 (age 0 there)
+        (1, 3, 4, 2, 10), (1, 4, 5, 4, 10),          # A continues: age 1 at frame 3, age 2 at frame 4
+    ])
+    segments = build_segments(df)
+    age_by_cell = build_age_by_cell(segments)
+
+    assert age_by_cell[(1, 1)] == 0, "the root's own first frame is age 0"
+    assert age_by_cell[(2, 1)] == 0 and age_by_cell[(2, 2)] == 0, "A and B are both age 0 right at their birth frame"
+    assert age_by_cell[(3, 10)] == 1
+    assert age_by_cell[(4, 10)] == 2
+    print("PASS: build_age_by_cell counts each observation's age from its own segment's birth frame")
+
+
+def test_pool_by_frame_and_age_groups_by_both_and_respects_range():
+    # two cells at frame 1 but DIFFERENT ages (one just born, one
+    # continuing from an earlier frame outside this df) must land in
+    # different buckets even though they share a frame
+    df = make_df([
+        (1, 1, 1, 0, 100),    # age 0 at frame 1 (its own birth)
+        (2, -1, 2, 0, 200), (2, 1, 3, 2, 200),   # born at frame -1, so age 2 at frame 1
+        (3, 1, 4, 0, 300),    # a second lin_id, also age 0 at frame 1
+        (4, 2, 5, 0, 400),    # frame 2, age 0
+        (5, 3, 6, 0, 500),    # frame 3 - outside the requested range below
+    ])
+    segments = build_segments(df)
+    age_by_cell = build_age_by_cell(segments)
+    label_to_index = {(1, 100): 0, (1, 200): 1, (1, 300): 2, (2, 400): 3, (3, 500): 4}
+
+    pools = pool_by_frame_and_age(label_to_index, (1, 2), age_by_cell)
+    assert sorted(pools[(1, 0)]) == [0, 2], "the two age-0 cells at frame 1 share a bucket"
+    assert pools[(1, 2)] == [1], "the age-2 cell at frame 1 is in its OWN bucket, not mixed with the age-0 cells"
+    assert pools[(2, 0)] == [3]
+    assert (3, 0) not in pools, "frame 3 is outside the requested range, should not appear at all"
+    print("PASS: pool_by_frame_and_age groups embedded cells by (frame, age), restricted to the given range")
+
+
+def test_pool_by_frame_and_age_raises_on_a_cell_missing_from_age_by_cell():
+    label_to_index = {(1, 1): 0}
+    try:
+        pool_by_frame_and_age(label_to_index, (1, 1), age_by_cell={})
+    except AssertionError as e:
+        assert 'no entry in age_by_cell' in str(e)
+        print("PASS: pool_by_frame_and_age raises clearly when a CAJAL-embedded cell has no age (mismatched tree/tracking data)")
+        return
+    raise AssertionError("expected pool_by_frame_and_age to raise on a cell missing from age_by_cell")
 
 
 def test_division_with_more_than_two_daughters_raises_clearly():
@@ -407,9 +471,12 @@ if __name__ == '__main__':
     test_real_index_pairs_cross_combines_surviving_observations_on_both_sides()
     test_pool_in_range_filters_by_frame_only()
     test_canonical_pair_observation_picks_the_earliest_surviving_frame()
+    test_canonical_pair_observation_age_is_zero_right_at_birth()
     test_canonical_index_pairs_collapses_each_relationship_to_one_observation()
     test_canonical_index_pairs_drops_a_pair_missing_either_side()
-    test_pool_by_frame_groups_by_frame_and_respects_range()
+    test_build_age_by_cell_counts_frames_since_each_segments_own_birth()
+    test_pool_by_frame_and_age_groups_by_both_and_respects_range()
+    test_pool_by_frame_and_age_raises_on_a_cell_missing_from_age_by_cell()
     test_division_with_more_than_two_daughters_raises_clearly()
     test_predecessor_appearing_after_successor_raises_clearly()
     print("\nAll tests passed.")

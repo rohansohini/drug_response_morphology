@@ -284,9 +284,20 @@ def real_index_pairs(pairs: list[tuple[Segment, Segment]], frame_range: tuple[in
 
 def canonical_pair_observation(segment: Segment, frame_range: tuple[int, int], label_to_index: dict):
     '''
-    This segment's own EARLIEST surviving (frame, distance-matrix index)
-    observation within frame_range - or None if it has no surviving
-    observation in range at all.
+    This segment's own EARLIEST surviving (frame, age, distance-matrix
+    index) observation within frame_range - or None if it has no
+    surviving observation in range at all.
+
+    "age" is how many frames old this physical cell is AT that
+    observation, counted from its own birth (segment.observations[0][0]
+    - either this lin_id's true first frame, or the frame of the
+    division/gap that started this segment - see build_segments). Since
+    segment.observations is chronological, the earliest surviving frame
+    is usually also age 0 (the cell was imaged right at its own birth);
+    it's only older when frame_range's own lower bound cuts off the
+    segment's true birth frame. Used by canonical_index_pairs to
+    AGE-MATCH each pair's own null, not just frame-match it - see that
+    function's own docstring for why frame alone isn't enough.
 
     segment.observations is built in chronological order (see
     build_segments), so the first entry that both falls in frame_range
@@ -296,21 +307,22 @@ def canonical_pair_observation(segment: Segment, frame_range: tuple[int, int], l
 
     Inputs: same as observations_in_range
     Outputs:
-        (frame, index), or None if nothing in segment.observations survives
+        (frame, age, index), or None if nothing in segment.observations survives
     '''
     lo, hi = frame_range
+    birth_frame = segment.observations[0][0]
     for frame, pixel_id in segment.observations:
         if lo <= frame <= hi and (frame, pixel_id) in label_to_index:
-            return frame, label_to_index[(frame, pixel_id)]
+            return frame, frame - birth_frame, label_to_index[(frame, pixel_id)]
     return None
 
 
 def canonical_index_pairs(pairs: list[tuple[Segment, Segment]], frame_range: tuple[int, int],
-                           label_to_index: dict) -> list[tuple[int, int, int, int, int]]:
+                           label_to_index: dict) -> list[tuple[int, int, int, int, int, int, int]]:
     '''
-    One (index_a, index_b, frame_a, frame_b, lin_id) per TRUE relative
-    pair - each side's own EARLIEST surviving observation within
-    frame_range, NOT every surviving frame combination the way
+    One (index_a, index_b, frame_a, frame_b, age_a, age_b, lin_id) per
+    TRUE relative pair - each side's own EARLIEST surviving observation
+    within frame_range, NOT every surviving frame combination the way
     real_index_pairs returns them.
 
     This matters for significance testing: real_index_pairs turns one
@@ -326,14 +338,27 @@ def canonical_index_pairs(pairs: list[tuple[Segment, Segment]], frame_range: tup
     for what IT'S for - showing which frames a relationship survived in
     - just not as a set of independent test observations.)
 
-    frame_a/frame_b are returned alongside each pair's own indices so the
-    null this gets compared against can be FRAME-MATCHED to each pair
-    (see shared/pair_similarity.py's pair_distance_permutation_test) -
-    without that, a null pooled from any frame in the window would let
-    any shared drift in morphology over time (plausible across an
-    11-frame drug-response window) masquerade as a relatedness signal,
-    since a real pair is never farther apart in time than its own two
-    canonical frames.
+    frame_a/frame_b and age_a/age_b are returned alongside each pair's
+    own indices so the null this gets compared against can be matched to
+    each pair on BOTH (see shared/pair_similarity.py's
+    pair_distance_permutation_test):
+      - FRAME: without this, a null pooled from any frame in the window
+        would let any shared drift in morphology over time (plausible
+        across an 11-frame drug-response window) masquerade as a
+        relatedness signal, since a real pair is never farther apart in
+        time than its own two canonical frames.
+      - AGE (frames since each side's own last division/gap, see
+        canonical_pair_observation): a sister pair's canonical
+        observation is usually right at their shared division (age 0
+        for both), but a frame-matched null drawn from "everyone in that
+        frame" mixes in cells at every OTHER age since their own last
+        division. If morphology drifts with age-since-division (cells
+        right after dividing can look different from ones that divided
+        a while ago), sisters being age-synchronized - with no real
+        inherited similarity at all - would still look more alike than
+        a random, age-mixed pair from the same frame. Matching the null
+        on age too removes that at the source, the same way frame-
+        matching removes the shared-drift-over-time confound.
 
     lin_id is also carried along (both sides of a relative pair always
     share one, by construction) so pairs can be grouped by lineage tree
@@ -350,9 +375,9 @@ def canonical_index_pairs(pairs: list[tuple[Segment, Segment]], frame_range: tup
         frame_range:    (lo, hi) frame numbers, inclusive
         label_to_index: see observations_in_range
     Outputs:
-        index_pairs: [(index_a, index_b, frame_a, frame_b, lin_id), ...] -
-                     one entry per relationship with a surviving
-                     observation on both sides
+        index_pairs: [(index_a, index_b, frame_a, frame_b, age_a, age_b,
+                     lin_id), ...] - one entry per relationship with a
+                     surviving observation on both sides
     '''
     index_pairs = []
     for segment_a, segment_b in pairs:
@@ -360,31 +385,70 @@ def canonical_index_pairs(pairs: list[tuple[Segment, Segment]], frame_range: tup
         obs_b = canonical_pair_observation(segment_b, frame_range, label_to_index)
         if obs_a is None or obs_b is None:
             continue
-        frame_a, idx_a = obs_a
-        frame_b, idx_b = obs_b
+        frame_a, age_a, idx_a = obs_a
+        frame_b, age_b, idx_b = obs_b
         assert segment_a.lin_id == segment_b.lin_id, "a relative pair must never cross between two different lin_ids"
-        index_pairs.append((idx_a, idx_b, frame_a, frame_b, segment_a.lin_id))
+        index_pairs.append((idx_a, idx_b, frame_a, frame_b, age_a, age_b, segment_a.lin_id))
     return index_pairs
 
 
-def pool_by_frame(label_to_index: dict, frame_range: tuple[int, int]) -> dict[int, list[int]]:
+def build_age_by_cell(segments: list[Segment]) -> dict[tuple[int, int], int]:
+    '''
+    Every tracked cell's own age (frames since its segment's birth - see
+    canonical_pair_observation) at every frame it was observed in,
+    keyed by (frame, pixel_id) - covers the WHOLE population `segments`
+    was built from (build_segments), not just cells that end up in a
+    sister/cousin pair, since the age-matched null (pool_by_frame_and_age)
+    needs to bucket EVERY candidate null cell by its own age too.
+
+    Inputs:
+        segments: from build_segments - every segment across every
+                  lin_id, so every tracked (frame, pixel_id) is covered
+                  exactly once (each belongs to exactly one segment)
+    Outputs:
+        age_by_cell: {(frame, pixel_id): age}
+    '''
+    age_by_cell: dict[tuple[int, int], int] = {}
+    for segment in segments:
+        birth_frame = segment.observations[0][0]
+        for frame, pixel_id in segment.observations:
+            age_by_cell[(frame, pixel_id)] = frame - birth_frame
+    return age_by_cell
+
+
+def pool_by_frame_and_age(label_to_index: dict, frame_range: tuple[int, int],
+                           age_by_cell: dict[tuple[int, int], int]) -> dict[tuple[int, int], list[int]]:
     '''
     Every CAJAL-embedded cell within a frame range, grouped by its own
-    frame - a FRAME-MATCHED null (see pair_distance_permutation_test) is
-    drawn one frame's own cells at a time from this, rather than
-    pool_in_range's single frame-agnostic pool.
+    (frame, age-since-its-last-division) - an AGE-AND-FRAME-MATCHED null
+    (see pair_distance_permutation_test) is drawn one (frame, age)
+    bucket at a time from this, rather than pool_by_frame's frame-only
+    buckets (which mix cells of every age together) or pool_in_range's
+    single frame-and-age-agnostic pool.
 
-    Inputs: same as pool_in_range
+    Inputs:
+        label_to_index: see observations_in_range
+        frame_range:    (lo, hi) frame numbers, inclusive
+        age_by_cell:    from build_age_by_cell, built from the SAME
+                        lineage tree label_to_index's cells were tracked
+                        in - every (frame, pixel_id) in label_to_index
+                        must have an entry here (asserted below)
     Outputs:
-        {frame: [idx, ...]} - every embedded cell's distance-matrix
-        index, grouped by frame, restricted to frame_range
+        {(frame, age): [idx, ...]} - every embedded cell's distance-
+        matrix index, grouped by (frame, age), restricted to frame_range
     '''
     lo, hi = frame_range
-    by_frame: dict[int, list[int]] = {}
+    by_frame_age: dict[tuple[int, int], list[int]] = {}
     for (frame, pixel_id), idx in label_to_index.items():
         if lo <= frame <= hi:
-            by_frame.setdefault(frame, []).append(idx)
-    return by_frame
+            cell = (frame, pixel_id)
+            assert cell in age_by_cell, (
+                f"(frame, pixel_id) {cell} is in label_to_index (CAJAL-embedded) but has no entry in "
+                f"age_by_cell - it must come from a different lineage tree/tracking run than the one "
+                f"build_age_by_cell's segments were built from"
+            )
+            by_frame_age.setdefault((frame, age_by_cell[cell]), []).append(idx)
+    return by_frame_age
 
 
 def pool_in_range(label_to_index: dict, frame_range: tuple[int, int]) -> list[int]:
