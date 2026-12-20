@@ -56,12 +56,30 @@ def load_nuclear_data(segmentation_info_files: dict[int, str], img_size: int = 2
             # so skipping is the correct behavior, not a workaround.
             if cluster.dtype.names is None:
                 continue
-            n_nuclei = cluster['PixelIdxList'].shape[1]
+            # the indexing below (shape[1] for the count, [0][i] per nucleus)
+            # assumes 1 x N cell arrays; an N x 1 layout would silently read
+            # only the first nucleus, so check the layout explicitly
+            pix_shape = np.shape(cluster['PixelIdxList'])
+            assert len(pix_shape) == 2 and (pix_shape[0] == 1 or np.size(cluster['PixelIdxList']) == 0), (
+                f"track {track}, frame {f + 1} ({file_path}): PixelIdxList cell array has shape "
+                f"{pix_shape}, expected (1, n_nuclei) - a different layout would silently under-read nuclei"
+            )
+            n_nuclei = pix_shape[1]
             if n_nuclei == 0:
                 continue
 
+            cen_shape = np.shape(cluster['Centroid'])
+            assert cen_shape == (1, n_nuclei), (
+                f"track {track}, frame {f + 1} ({file_path}): Centroid cell array has shape "
+                f"{cen_shape}, expected (1, {n_nuclei}) to match PixelIdxList's (1, n_nuclei) layout"
+            )
+
             # centroid coordinates, converted from 1-indexed (MATLAB) to 0-indexed (Python)
             centroid = np.array([i.flatten() for i in cluster['Centroid'][0]]) - 1
+            assert centroid.shape == (n_nuclei, 2), (
+                f"track {track}, frame {f + 1} ({file_path}): got centroid array of shape "
+                f"{centroid.shape}, expected ({n_nuclei}, 2) - one (x, y) centroid per nucleus"
+            )
 
             # convert linear pixel indices to (row, col) subscripts for each nucleus
             pixel_idx_list = [

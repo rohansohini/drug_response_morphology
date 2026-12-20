@@ -37,17 +37,36 @@ def load_track(file_path: str, track: int) -> pd.DataFrame:
     raw = loadmat(file_path)
     df  = pd.DataFrame(raw['track_table'])
 
-    df = df.dropna()
-
-    # rename only the columns we need; drop the rest
-    df = df.rename(columns={
+    # raw column index -> output name; only these columns are used downstream
+    used_cols = {
         0: 'node_id',
         1: 'frame',
         3: 'pred_node_id',
         4: 'x_coord',
         5: 'y_coord',
         9: 'lin_id',
-    })[['frame', 'node_id', 'pred_node_id', 'lin_id', 'x_coord', 'y_coord']]
+    }
+    missing_cols = [c for c in used_cols if c not in df.columns]
+    assert not missing_cols, (
+        f"{file_path}: track_table has {df.shape[1]} column(s); expected raw column index(es) "
+        f"{missing_cols} to exist (needed for {[used_cols[c] for c in missing_cols]})"
+    )
+
+    # drop rows with a NaN in a column we actually USE - a blanket dropna()
+    # over every raw column would also drop otherwise-valid cells whose only
+    # NaN is in an unused column
+    n_before        = len(df)
+    n_blanket_kept  = len(df.dropna())
+    df              = df.dropna(subset=list(used_cols))
+    n_dropped       = n_before - len(df)
+    n_rescued       = len(df) - n_blanket_kept
+    if n_dropped or n_rescued:
+        print(f"  track {track}: dropped {n_dropped}/{n_before} row(s) with NaN in a used column "
+              f"{list(used_cols)}; kept {n_rescued} row(s) whose only NaN was in an unused column "
+              f"(a blanket dropna() would have dropped these too)")
+
+    # rename only the columns we need; drop the rest
+    df = df.rename(columns=used_cols)[['frame', 'node_id', 'pred_node_id', 'lin_id', 'x_coord', 'y_coord']]
 
     df = df.astype({
         'frame':        'int32',
@@ -98,6 +117,15 @@ def make_master_ids(df: pd.DataFrame) -> pd.DataFrame:
 
     for track in np.unique(df['track']):
         mask = df['track'] == track
+
+        # a duplicated raw node_id would make the dict below silently keep
+        # only one of the rows, so a child could resolve to the WRONG parent
+        dup_ids = local_node_id[mask][local_node_id[mask].duplicated()]
+        assert dup_ids.empty, (
+            f"track {track}: raw node_id value(s) {sorted(dup_ids.unique().tolist())} appear more "
+            f"than once within this track - node_id must be unique within a track, otherwise "
+            f"pred_node_id cannot be resolved to a single parent row"
+        )
 
         local_to_global = dict(zip(local_node_id[mask], df.loc[mask, 'node_id']))
 

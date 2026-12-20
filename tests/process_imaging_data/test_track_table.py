@@ -19,13 +19,16 @@ Run directly: python3 tests/process_imaging_data/test_track_table.py
 '''
 import os
 import sys
+import tempfile
 
 import numpy as np
 import pandas as pd
 
 ANALYSIS_DIR = os.path.join(os.path.dirname(__file__), '..', '..', 'process_imaging_data')
 sys.path.insert(0, ANALYSIS_DIR)
-from pipeline.track_table import make_master_ids
+from scipy.io import savemat
+
+from pipeline.track_table import load_track, make_master_ids
 
 
 def build_track_with_gap() -> pd.DataFrame:
@@ -128,8 +131,63 @@ def test_multi_track_lin_id_offset_still_unique():
     print("PASS: lin_id remains globally unique across tracks")
 
 
+def test_duplicate_raw_node_id_raises():
+    '''
+    A track whose raw node_ids are duplicated can't have its pred_node_ids
+    resolved unambiguously - the old dict(zip(...)) silently kept the last
+    duplicate, so a child could point at the WRONG parent. Must raise.
+    '''
+    rows = [
+        (1, 0, 1, 1, 1),
+        (2, 1, 1, 2, 1),
+        (2, 1, 1, 2, 1),    # duplicated raw node_id 2
+        (3, 2, 1, 3, 1),    # which node 2 is its parent? ambiguous
+    ]
+    df = pd.DataFrame(rows, columns=['node_id', 'pred_node_id', 'lin_id', 'frame', 'track'])
+    try:
+        make_master_ids(df)
+    except AssertionError as e:
+        assert 'node_id' in str(e) and '2' in str(e) and 'more than once' in str(e), str(e)
+        print("PASS: a duplicated raw node_id within a track raises clearly")
+        return
+    raise AssertionError("expected make_master_ids to raise on a duplicated raw node_id")
+
+
+def _write_track_table(raw):
+    tmpdir = tempfile.mkdtemp()
+    path = os.path.join(tmpdir, 'track_table_1.mat')
+    savemat(path, {'track_table': raw})
+    return path
+
+
+def test_nan_in_unused_column_does_not_drop_row():
+    '''
+    load_track only uses raw columns 0, 1, 3, 4, 5, 9. A NaN in any other
+    column (here column 2 and column 7) must NOT drop an otherwise-valid row;
+    a NaN in a used column still must.
+    '''
+    n_cols = 10
+    raw = np.zeros((3, n_cols))
+    # node_id, frame, (unused), pred, x, y, ..., lin_id
+    raw[0, [0, 1, 3, 4, 5, 9]] = [1, 1, 0, 11, 21, 1]
+    raw[1, [0, 1, 3, 4, 5, 9]] = [2, 2, 1, 12, 22, 1]
+    raw[2, [0, 1, 3, 4, 5, 9]] = [3, 3, 2, 13, 23, 1]
+    raw[1, 2] = np.nan     # unused column -> row must be KEPT
+    raw[1, 7] = np.nan     # unused column -> row must be KEPT
+    raw[2, 4] = np.nan     # used column (x_coord) -> row must be DROPPED
+
+    df = load_track(_write_track_table(raw), track=1)
+
+    assert list(df['node_id']) == [1, 2], list(df['node_id'])
+    assert list(df['x_coord']) == [10.0, 11.0]          # 1-indexed -> 0-indexed
+    assert list(df['track']) == [1, 1]
+    print("PASS: a NaN only in an unused raw column no longer drops the row; a NaN in a used column still does")
+
+
 if __name__ == '__main__':
     test_gap_with_missing_parent_raises()
     test_gap_after_parent_survives_resolves_correctly()
     test_multi_track_lin_id_offset_still_unique()
+    test_duplicate_raw_node_id_raises()
+    test_nan_in_unused_column_does_not_drop_row()
     print("\nAll tests passed.")
