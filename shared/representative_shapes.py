@@ -8,6 +8,7 @@ from IPython.display import display
 from sklearn.cluster import KMeans
 
 from shared.cajal.extract_masks import extracted_mask_paths
+from shared.load_data import parse_label
 
 # every analysis using this module already uses all 10 matplotlib
 # 'tab:*' colors elsewhere for something else (condition, subclass, or
@@ -23,6 +24,11 @@ REGION_COLORS = ['#ffe119', '#f032e6', '#008080', '#000075', '#800000']
 def assign_kmeans_regions(df, n_regions, seed=42):
     '''
     K-means cluster df's 2D embedding into n_regions groups.
+
+    This is a VISUAL grouping only - it just partitions the picture into
+    a few areas to show a representative shape for. Which cell represents
+    each area is decided separately, on the real CAJAL distance matrix
+    (see pick_region_medoid), never on dim_0/dim_1.
 
     Inputs:
         df:        must have: dim_0, dim_1
@@ -97,57 +103,143 @@ def crop_cell_shape(mask_path, pixel_id, half_width=150):
     return crop
 
 
-def pick_representative_shapes(df, masks_dir, modality, n_regions, half_width=150, seed=42):
+def build_label_to_index(labels):
     '''
-    K-means cluster df's embedding into n_regions, then for each region
-    pick the real cell closest to that region's centroid and crop its
-    own shape out of its (condition, frame)'s extracted mask TIFF.
+    Map every distance-matrix label to its row/col index, keyed by
+    (condition, frame, pixel_id).
+
+    Keyed by condition too (unlike shared.clonal_dynamics' single-
+    condition (frame, pixel_id) mapping) because several analyses using
+    this module (e.g. naive_vs_vem, multi_drug_comparison) embed more
+    than one condition in the SAME distance matrix, where (frame,
+    pixel_id) alone is not unique.
 
     Inputs:
-        df:         must have: dim_0, dim_1, condition, frame, pixel_id
-        masks_dir:  an analysis's own config.MASKS_DIR
-        modality:   'cell' or 'nuc' - selects which of the two mask files
-                    extracted_mask_paths points at
-        n_regions:  number of k-means clusters (= number of representative shapes)
-        half_width: see crop_cell_shape
-        seed:       KMeans random_state, for reproducibility
+        labels: from shared.cajal.embed.load_distance_matrix -
+                '{condition}_frame_{frame}_pixel_{pixel_id}', same order
+                as the matrix's rows/cols
+    Outputs:
+        label_to_index: {(condition, frame, pixel_id): row/col index}
+    '''
+    label_to_index = {}
+    for i, label in enumerate(labels):
+        key = parse_label(label)
+        assert key not in label_to_index, f"duplicate distance-matrix label {label!r}"
+        label_to_index[key] = i
+    return label_to_index
+
+
+def pick_region_medoid(region_df, dist_matrix, label_to_index, chunk_size=2048):
+    '''
+    The one cell in a region with the lowest mean real CAJAL distance to
+    every other cell in that same region (the medoid) - the most
+    centrally-located cell in TRUE morphology space, not the UMAP/PHATE
+    2D projection (which distorts distances, so "closest to the region's
+    average point in the picture" is not guaranteed to be the cell with
+    the most typical actual shape). Same idea as
+    shared.clonal_dynamics.pick_clone_medoid, applied to a k-means region
+    instead of a clone.
+
+    Every row of region_df must resolve to the distance matrix: the
+    embedding was fit on that same matrix, so a row that doesn't resolve
+    means the embedding and matrix passed in don't belong together
+    (wrong modality/analysis), and silently dropping it would hide that.
+
+    Inputs:
+        region_df:      one region's own rows (has condition, frame, pixel_id)
+        dist_matrix:    (n, n) real CAJAL GW distance matrix, the SAME
+                        modality the embedding region_df came from
+        label_to_index: from build_label_to_index(that matrix's labels)
+        chunk_size:     rows of the region's distance submatrix summed
+                        at a time, so a large region never needs its
+                        whole (m, m) submatrix copied into memory at once
+    Outputs:
+        medoid_row: the region_df row (a pandas Series) for the medoid cell
+    '''
+    assert len(region_df) > 0, "empty region - can't pick a medoid"
+
+    keys = list(zip(region_df['condition'], region_df['frame'].astype(int), region_df['pixel_id'].astype(int)))
+    missing = [k for k in keys if k not in label_to_index]
+    assert not missing, (
+        f"{len(missing)}/{len(keys)} cells in this region have no row in the distance matrix "
+        f"(e.g. {missing[:3]}) - the embedding and distance matrix passed in don't match"
+    )
+
+    indices = np.array([label_to_index[k] for k in keys])
+    row_sums = np.empty(len(indices))
+    for start in range(0, len(indices), chunk_size):
+        rows = indices[start:start + chunk_size]
+        row_sums[start:start + chunk_size] = dist_matrix[np.ix_(rows, indices)].sum(axis=1)
+
+    # every row's sum covers the same m cells (incl. a zero self-distance),
+    # so argmin of the sum == argmin of the mean distance to the rest
+    medoid_pos = int(row_sums.argmin())
+    return region_df.iloc[medoid_pos]
+
+
+def pick_representative_shapes(df, dist_matrix, label_to_index, masks_dir, modality, n_regions, half_width=150, seed=42):
+    '''
+    K-means cluster df's embedding into n_regions (a visual grouping
+    only), then for each region pick its MEDOID cell - the one with the
+    lowest mean real CAJAL distance to every other cell in that same
+    region (see pick_region_medoid), NOT the cell nearest the region's
+    2D centroid - and crop its own shape out of its (condition, frame)'s
+    extracted mask TIFF.
+
+    Inputs:
+        df:             must have: dim_0, dim_1, condition, frame, pixel_id
+        dist_matrix:    (n, n) real CAJAL GW distance matrix for this
+                        SAME modality (shared.cajal.embed.load_distance_matrix)
+        label_to_index: from build_label_to_index(that matrix's labels)
+        masks_dir:      an analysis's own config.MASKS_DIR
+        modality:       'cell' or 'nuc' - selects which of the two mask files
+                        extracted_mask_paths points at
+        n_regions:      number of k-means clusters (= number of representative shapes)
+        half_width:     see crop_cell_shape
+        seed:           KMeans random_state, for reproducibility
     Outputs:
         df:     a copy of the input, plus a 'region' column
         shapes: one row per region, columns: region, condition, frame,
-                pixel_id (the representative cell's own identity), crop
+                pixel_id (the medoid cell's own identity), dim_0, dim_1
+                (where that medoid cell sits in the embedding, for
+                plot_embedding_by_region to mark), crop
     '''
     df = assign_kmeans_regions(df, n_regions, seed)
 
     rows = []
     for region in sorted(df['region'].unique()):
         subset = df[df['region'] == region]
-        center_x, center_y = subset['dim_0'].mean(), subset['dim_1'].mean()
+        medoid = pick_region_medoid(subset, dist_matrix, label_to_index)
 
-        dist_sq = (subset['dim_0'] - center_x) ** 2 + (subset['dim_1'] - center_y) ** 2
-        nearest = subset.loc[dist_sq.idxmin()]
-
-        cell_path, nuc_path = extracted_mask_paths(nearest['condition'], int(nearest['frame']), masks_dir)
+        cell_path, nuc_path = extracted_mask_paths(medoid['condition'], int(medoid['frame']), masks_dir)
         mask_path = cell_path if modality == 'cell' else nuc_path
-        crop = crop_cell_shape(mask_path, int(nearest['pixel_id']), half_width)
+        crop = crop_cell_shape(mask_path, int(medoid['pixel_id']), half_width)
 
         rows.append({
-            'region': region, 'condition': nearest['condition'], 'frame': int(nearest['frame']),
-            'pixel_id': int(nearest['pixel_id']), 'crop': crop,
+            'region': region, 'condition': medoid['condition'], 'frame': int(medoid['frame']),
+            'pixel_id': int(medoid['pixel_id']), 'dim_0': medoid['dim_0'], 'dim_1': medoid['dim_1'],
+            'crop': crop,
         })
 
     return df, pd.DataFrame(rows)
 
 
-def plot_embedding_by_region(df, embedding_label, title):
+def plot_embedding_by_region(df, embedding_label, title, shapes=None):
     '''
     A scatter of df's embedding colored by region, with each region's
-    centroid marked with an X in that same color.
+    representative (medoid) cell - the one whose shape
+    plot_representative_shapes shows - marked with an X in that same
+    color. The X marks where that real cell happens to land in the 2D
+    projection; it was chosen on the real distance matrix, so it need
+    not sit at the region's visual center.
 
     Inputs:
         df:              from pick_representative_shapes - must have:
                          dim_0, dim_1, region
         embedding_label: axis label text only, e.g. 'UMAP' or 'PHATE'
         title:           figure title
+        shapes:          from pick_representative_shapes (needs region,
+                         dim_0, dim_1) - if None, no X markers are drawn
     Outputs:
         fig: caller saves/closes this
     '''
@@ -157,11 +249,11 @@ def plot_embedding_by_region(df, embedding_label, title):
         color = REGION_COLORS[region % len(REGION_COLORS)]
         ax.scatter(group['dim_0'], group['dim_1'], s=3, color=color, alpha=0.4,
                    label=f'region {region} (n={len(group)})')
-    for region in sorted(df['region'].unique()):
-        color = REGION_COLORS[region % len(REGION_COLORS)]
-        center = df[df['region'] == region][['dim_0', 'dim_1']].mean()
-        ax.scatter(center['dim_0'], center['dim_1'], s=200, color=color,
-                   edgecolor='black', marker='X', zorder=3)
+    if shapes is not None:
+        for _, shape_row in shapes.iterrows():
+            color = REGION_COLORS[int(shape_row['region']) % len(REGION_COLORS)]
+            ax.scatter(shape_row['dim_0'], shape_row['dim_1'], s=200, color=color,
+                       edgecolor='black', marker='X', zorder=3)
 
     ax.set_title(title)
     ax.set_xlabel(f'{embedding_label} 1')
@@ -176,7 +268,7 @@ def plot_representative_shapes(shapes, title, n_regions):
     '''
     One row of each region's actual representative cell shape, bordered
     in that region's own color (the same colors plot_embedding_by_region
-    marks its centroid with).
+    marks that region's medoid cell with).
 
     ALWAYS renders exactly n_regions panels, the caller's own requested
     region count - NOT len(shapes) (how many regions actually got a
@@ -227,9 +319,10 @@ def plot_representative_shapes(shapes, title, n_regions):
     return fig
 
 
-def export_representative_shapes(df, masks_dir, modality, n_regions, embedding_label, title, output_dir, file_prefix, half_width=150, seed=42):
+def export_representative_shapes(df, dist_matrix, label_to_index, masks_dir, modality, n_regions, embedding_label, title, output_dir, file_prefix, half_width=150, seed=42):
     '''
-    Full pipeline: cluster, pick each region's representative shape, plot,
+    Full pipeline: cluster, pick each region's representative (medoid,
+    on the real CAJAL distance matrix - see pick_region_medoid) shape, plot,
     and save - as two SEPARATE figures/files, not one combined plot (see
     plot_embedding_by_region and plot_representative_shapes):
 
@@ -248,15 +341,19 @@ def export_representative_shapes(df, masks_dir, modality, n_regions, embedding_l
     crop leaves a nucleus shape too small to make out, surrounded by
     mostly empty padding.
 
+    dist_matrix and label_to_index: see pick_representative_shapes - load
+    the matrix once per modality and reuse it for both UMAP and PHATE
+    (both are projections of that same matrix).
+
     Outputs:
         df: from pick_representative_shapes, for notebook inspection
     '''
-    df, shapes = pick_representative_shapes(df, masks_dir, modality, n_regions, half_width, seed)
+    df, shapes = pick_representative_shapes(df, dist_matrix, label_to_index, masks_dir, modality, n_regions, half_width, seed)
 
     svg_dir = os.path.join(output_dir, 'svgs')
     os.makedirs(svg_dir, exist_ok=True)
 
-    embedding_fig = plot_embedding_by_region(df, embedding_label, title)
+    embedding_fig = plot_embedding_by_region(df, embedding_label, title, shapes)
     embedding_fig.savefig(os.path.join(output_dir, f'{file_prefix}_embedding.png'), dpi=200, bbox_inches='tight')
     embedding_fig.savefig(os.path.join(svg_dir, f'{file_prefix}_embedding.svg'), bbox_inches='tight')
     display(embedding_fig)
