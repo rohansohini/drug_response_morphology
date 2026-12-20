@@ -141,5 +141,14 @@ N_CLUSTERS = 20    # clusters for quantized GW
 ###### Pair-similarity test parameters (shared/pair_similarity.py)
 #  No UMAP/PHATE here, same as vem_48hr/144hr_pretreatment: the question
 #  below needs the real CAJAL distances directly, not a 2D projection.
-N_NULL_SAMPLES = 10_000   # individual random pairs making up each test's null distribution
-TEST_SEED      = 42
+#  The null is now FRAME-MATCHED and scales with how many real pairs
+#  there are (N_NULL_PER_PAIR drawn per real pair, not one fixed total
+#  pool) - see shared/pair_similarity.py's pair_distance_permutation_test.
+N_NULL_PER_PAIR = 100     # frame-matched random pairs drawn per real pair
+TEST_SEED       = 42
+
+#  shared/pair_similarity.py's bootstrap_cluster_effect_size - resamples
+#  whole lineage trees (by lin_id) for a confidence interval that
+#  properly accounts for pairs sharing ancestry within one tree.
+N_BOOTSTRAP      = 2000
+BOOTSTRAP_SEED   = 123   # different from TEST_SEED so bootstrap resampling noise isn't correlated with the main test's own null draw

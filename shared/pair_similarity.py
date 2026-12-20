@@ -186,17 +186,18 @@ def bootstrap_cluster_effect_size(dist_matrix: np.ndarray, canonical_pairs: list
     return np.array(effect_sizes)
 
 
-def plot_pair_similarity_test(null_distances: np.ndarray, observed: dict[str, tuple[np.ndarray, float]],
+def plot_pair_similarity_test(observed: dict[str, tuple[np.ndarray, np.ndarray, float]],
                                title: str = None) -> plt.Figure:
     '''
-    One violin per distribution - the null (random pairs) plus one or
-    more real relationships' own distance distributions (e.g. 'sisters',
-    'cousins', 'naive') - side by side, not overlaid. Several
-    relationships can still be compared against the exact same null on
-    one plot, but as separate violins sharing one y-axis (pairwise
-    distance) rather than alpha-blended histograms sharing one x-axis -
-    the latter becomes hard to read once there are 2-3 distributions
-    all piled on top of each other in the same region.
+    One violin per distribution. Each named group (e.g. 'sisters',
+    'cousins') contributes a PAIR of violins - its own null (frame-
+    matched random pairs) and its own real distances - side by side,
+    not overlaid, and NOT sharing a single null across groups: the null
+    is frame-matched to each group's own real pairs' frames (see
+    pair_distance_permutation_test), which generally differ from one
+    group to the next (sisters' and cousins' own frame combinations
+    aren't the same), so there's no longer one shared null that would
+    make sense to draw only once.
 
     Each real group's own p-value goes into its own x-tick label, not a
     legend - with every distribution already at its own x position,
@@ -204,23 +205,24 @@ def plot_pair_similarity_test(null_distances: np.ndarray, observed: dict[str, tu
     annotation) that could ever end up overlapping anything else.
 
     Inputs:
-        null_distances: (n_null_samples,) from pair_distance_permutation_test -
-                        must be the SAME null every `observed` entry was
-                        actually compared against
-        observed:       {label: (observed_distances, p_value)}, e.g.
-                        {'sisters': (array([...]), 0.0083), 'cousins': (array([...]), 0.11)}
-        title:          plot title, or None for no title
+        observed: {label: (distances, null_distances, p_value)}, e.g.
+                  {'sisters': (array([...]), array([...]), 0.0083),
+                   'cousins': (array([...]), array([...]), 0.11)}
+        title:    plot title, or None for no title
     Outputs:
         fig: caller saves/closes this
     '''
     colors = ['tab:red', 'tab:blue', 'tab:green', 'tab:purple', 'tab:orange']
     assert len(observed) <= len(colors), f"plot_pair_similarity_test only has {len(colors)} colors defined"
 
-    labels = ['null\n(random pairs)']
-    datasets = [null_distances]
-    violin_colors = ['lightgrey']
-    for i, (label, (distances, p_value)) in enumerate(observed.items()):
+    labels = []
+    datasets = []
+    violin_colors = []
+    for i, (label, (distances, null_distances, p_value)) in enumerate(observed.items()):
         p_label = f'< {np.finfo(float).tiny:.1e}' if p_value == 0 else f'= {p_value:.4g}'
+        labels.append(f'null\n({label})')
+        datasets.append(null_distances)
+        violin_colors.append('lightgrey')
         labels.append(f'{label}\n(p {p_label})')
         datasets.append(distances)
         violin_colors.append(colors[i % len(colors)])

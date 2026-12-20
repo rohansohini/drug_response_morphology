@@ -206,28 +206,27 @@ def test_bootstrap_cluster_effect_size_is_more_variable_when_pairs_cluster_in_fe
 
 def test_plot_pair_similarity_test_runs_with_multiple_markers():
     rng = np.random.default_rng(0)
-    null_distances = rng.normal(0.5, 0.1, 1000)
-    fig = plot_pair_similarity_test(null_distances, {
-        'sisters': (rng.normal(0.3, 0.05, 40), 0.01),
-        'cousins': (rng.normal(0.45, 0.05, 30), 0.2),
+    fig = plot_pair_similarity_test({
+        'sisters': (rng.normal(0.3, 0.05, 40), rng.normal(0.5, 0.1, 1000), 0.01),
+        'cousins': (rng.normal(0.45, 0.05, 30), rng.normal(0.55, 0.1, 800), 0.2),
     }, title='test')
     assert fig is not None
     print("PASS: plot_pair_similarity_test runs without error with multiple observed distributions")
 
 
-def test_plot_pair_similarity_test_draws_one_violin_per_distribution_with_no_legend():
+def test_plot_pair_similarity_test_draws_one_violin_pair_per_group_with_no_legend():
     # regression test: this used to overlay alpha-blended histograms on
     # one shared x-axis, which becomes hard to read once there are 2-3
-    # distributions all piled on top of each other - now each
-    # distribution (null + every observed group) gets its own violin at
-    # its own x position instead, with the p-value in that violin's own
-    # x-tick label rather than a legend (so there's no floating UI
-    # element left that could ever overlap anything)
+    # distributions all piled on top of each other - now each group gets
+    # its OWN null + real violin pair (the null is frame-matched per
+    # group now, so sisters and cousins no longer share one null the way
+    # they used to), with the p-value in the real violin's own x-tick
+    # label rather than a legend (so there's no floating UI element left
+    # that could ever overlap anything)
     rng = np.random.default_rng(0)
-    null_distances = rng.normal(0.5, 0.1, 1000)
-    fig = plot_pair_similarity_test(null_distances, {
-        'sisters': (rng.normal(0.3, 0.05, 40), 0.0083),
-        'cousins': (rng.normal(0.45, 0.05, 30), 0.2),
+    fig = plot_pair_similarity_test({
+        'sisters': (rng.normal(0.3, 0.05, 40), rng.normal(0.5, 0.1, 1000), 0.0083),
+        'cousins': (rng.normal(0.45, 0.05, 30), rng.normal(0.55, 0.1, 800), 0.2),
     }, title='test')
     ax = fig.axes[0]
 
@@ -235,24 +234,23 @@ def test_plot_pair_similarity_test_draws_one_violin_per_distribution_with_no_leg
     # (a FillBetweenPolyCollection, a subclass of it)
     from matplotlib.collections import PolyCollection
     violin_bodies = [c for c in ax.collections if isinstance(c, PolyCollection)]
-    assert len(violin_bodies) == 3, f"expected 3 violins (null, sisters, cousins), got {len(violin_bodies)}"
+    assert len(violin_bodies) == 4, f"expected 4 violins (null/sisters, sisters, null/cousins, cousins), got {len(violin_bodies)}"
 
     tick_labels = [t.get_text() for t in ax.get_xticklabels()]
-    assert any('null' in l for l in tick_labels)
+    assert sum('null' in l for l in tick_labels) == 2, "expected one null violin per group, not one shared null"
     assert any('sisters' in l and '0.0083' in l for l in tick_labels)
     assert any('cousins' in l and '0.2' in l for l in tick_labels)
 
     assert ax.get_legend() is None, "a per-violin x-tick label replaces the legend entirely - there should be none"
 
-    print("PASS: plot_pair_similarity_test draws one violin per distribution, p-values in the x-tick labels, no legend")
+    print("PASS: plot_pair_similarity_test draws its own null+real violin pair per group, no legend")
 
 
 def test_plot_pair_similarity_test_rejects_too_many_labels():
     rng = np.random.default_rng(0)
-    null_distances = rng.normal(0.5, 0.1, 100)
-    observed = {f'group{i}': (rng.normal(0.3, 0.05, 10), 0.1) for i in range(6)}
+    observed = {f'group{i}': (rng.normal(0.3, 0.05, 10), rng.normal(0.5, 0.1, 100), 0.1) for i in range(6)}
     try:
-        plot_pair_similarity_test(null_distances, observed)
+        plot_pair_similarity_test(observed)
     except AssertionError as e:
         assert 'colors' in str(e)
         print("PASS: plot_pair_similarity_test rejects more labels than it has colors for")
@@ -269,6 +267,6 @@ if __name__ == '__main__':
     test_bootstrap_cluster_effect_size_ci_includes_zero_for_no_effect()
     test_bootstrap_cluster_effect_size_is_more_variable_when_pairs_cluster_in_fewer_lineages()
     test_plot_pair_similarity_test_runs_with_multiple_markers()
-    test_plot_pair_similarity_test_draws_one_violin_per_distribution_with_no_legend()
+    test_plot_pair_similarity_test_draws_one_violin_pair_per_group_with_no_legend()
     test_plot_pair_similarity_test_rejects_too_many_labels()
     print("\nAll tests passed.")
