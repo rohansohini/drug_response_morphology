@@ -22,6 +22,100 @@ from shared.cajal.embed import reformat_name, get_umap_embedding, get_phate_embe
 import shared.cajal.embed as embed_module
 
 
+def _write_cache_and_input(out_path, dist_csv, labels, embedding, input_is_newer):
+    '''
+    Write a cached .npz embedding and a placeholder distance-matrix CSV,
+    then set their mtimes explicitly (1 hour apart) so the test doesn't
+    depend on filesystem timestamp resolution.
+    '''
+    np.savez(out_path, labels=labels, embedding=embedding)
+    with open(dist_csv, 'w') as f:
+        f.write('placeholder\n')
+    old, new = 1_700_000_000, 1_700_003_600
+    cache_t, input_t = (old, new) if input_is_newer else (new, old)
+    os.utime(out_path, (cache_t, cache_t))
+    os.utime(dist_csv, (input_t, input_t))
+
+
+class _forbid_refit:
+    '''Context manager: any attempt to load the distance matrix fails the test.'''
+    class _Raiser:
+        @staticmethod
+        def read_gw_dists(path, header=True):
+            raise AssertionError(f"cached embedding should have been reused, but {path} was read")
+        @staticmethod
+        def dist_mat_of_dict(d, names_):
+            raise AssertionError("cached embedding should have been reused")
+
+    def __enter__(self):
+        self._orig = embed_module.cajal.utilities
+        embed_module.cajal.utilities = self._Raiser()
+    def __exit__(self, *exc):
+        embed_module.cajal.utilities = self._orig
+        return False
+
+
+def _two_cluster_utilities(n=40):
+    '''Fake cajal.utilities returning a small two-cluster distance matrix.'''
+    rng = np.random.default_rng(0)
+    names = (
+        [f'A1_1uM_vem_frame_01_cell_mask_sampled_{i}' for i in range(n // 2)] +
+        [f'naive_frame_01_cell_mask_sampled_{i}' for i in range(n // 2, n)]
+    )
+    points = np.vstack([
+        rng.normal(loc=[0, 0], scale=0.3, size=(n // 2, 2)),
+        rng.normal(loc=[10, 10], scale=0.3, size=(n // 2, 2)),
+    ])
+    dist_matrix = np.linalg.norm(points[:, None, :] - points[None, :, :], axis=-1)
+
+    class FakeUtilities:
+        calls = 0
+        @staticmethod
+        def read_gw_dists(path, header=True):
+            FakeUtilities.calls += 1
+            return names, {}
+        @staticmethod
+        def dist_mat_of_dict(d, names_):
+            return dist_matrix
+    return FakeUtilities, [reformat_name(nm) for nm in names]
+
+
+def _check_stale_cache_is_refit(fn, method):
+    # a cached embedding fit on an OLD distance matrix (here: 2 placeholder
+    # points) must not be reused once the distance matrix is rewritten
+    tmp_path = tempfile.mkdtemp()
+    out_path = os.path.join(tmp_path, f'stale_{method}.npz')
+    dist_csv = os.path.join(tmp_path, 'dists.csv')
+    stale_labels    = np.array(['naive_frame_01_pixel_1', 'A1_1uM_vem_frame_01_pixel_2'])
+    stale_embedding = np.array([[0.1, 0.2], [0.3, 0.4]])
+    _write_cache_and_input(out_path, dist_csv, stale_labels, stale_embedding, input_is_newer=True)
+
+    FakeUtilities, expected_labels = _two_cluster_utilities()
+    original_utilities = embed_module.cajal.utilities
+    embed_module.cajal.utilities = FakeUtilities
+    try:
+        labels, embedding = fn(dist_csv, out_path, seed=42)
+    finally:
+        embed_module.cajal.utilities = original_utilities
+
+    assert FakeUtilities.calls == 1, "expected the newer distance matrix to be re-read"
+    assert list(labels) == expected_labels, "expected labels from the NEW distance matrix, not the stale cache"
+    assert embedding.shape == (len(expected_labels), 2)
+    assert os.path.getmtime(out_path) > os.path.getmtime(dist_csv), "expected the refit to overwrite the stale cache"
+    reloaded = np.load(out_path, allow_pickle=True)
+    assert list(reloaded['labels']) == expected_labels
+
+    print(f"PASS: {fn.__name__} refits (does not reuse) a cached {method} older than its distance matrix")
+
+
+def test_get_umap_embedding_refits_if_dist_csv_is_newer_than_output():
+    _check_stale_cache_is_refit(get_umap_embedding, 'UMAP')
+
+
+def test_get_phate_embedding_refits_if_dist_csv_is_newer_than_output():
+    _check_stale_cache_is_refit(get_phate_embedding, 'PHATE')
+
+
 def test_reformat_name_handles_underscores_in_condition_name():
     # condition names like 'A1_1uM_vem' contain underscores themselves -
     # the regex must still split at the LAST '_frame_' boundary correctly
@@ -37,22 +131,26 @@ def test_reformat_name_handles_underscores_in_condition_name():
     print("PASS: reformat_name correctly handles condition names containing underscores")
 
 
-def test_get_umap_embedding_skips_if_output_exists():
+def test_get_umap_embedding_skips_if_output_is_newer_than_dist_csv():
     tmp_path = os.path.join(tempfile.mkdtemp(), 'embed_test')
     os.makedirs(tmp_path, exist_ok=True)
     out_path = os.path.join(tmp_path, 'fake_umap.npz')
 
     fake_labels = np.array(['naive_frame_01_pixel_1', 'A1_1uM_vem_frame_01_pixel_2'])
     fake_embedding = np.array([[0.1, 0.2], [0.3, 0.4]])
-    np.savez(out_path, labels=fake_labels, embedding=fake_embedding)
+    dist_csv = os.path.join(tmp_path, 'dists.csv')
+    _write_cache_and_input(out_path, dist_csv, fake_labels, fake_embedding, input_is_newer=False)
 
-    # dist_csv doesn't even need to exist - if skip-if-exists works, it's never read
-    labels, embedding = get_umap_embedding('/nonexistent/path.csv', out_path, seed=42)
+    # cache is newer than its distance matrix - must be reused, so the
+    # (garbage) CSV contents are never read; cajal.utilities is stubbed to
+    # raise if a refit is attempted anyway
+    with _forbid_refit():
+        labels, embedding = get_umap_embedding(dist_csv, out_path, seed=42)
 
     assert list(labels) == list(fake_labels)
     assert np.allclose(embedding, fake_embedding)
 
-    print("PASS: get_umap_embedding skips recomputation and reloads existing output correctly")
+    print("PASS: get_umap_embedding reuses a cached embedding newer than its distance matrix")
 
 
 def test_get_umap_embedding_fits_umap_on_precomputed_distances():
@@ -107,22 +205,26 @@ def test_get_umap_embedding_fits_umap_on_precomputed_distances():
     print("PASS: get_umap_embedding fits UMAP on a precomputed distance matrix and preserves cluster separation")
 
 
-def test_get_phate_embedding_skips_if_output_exists():
+def test_get_phate_embedding_skips_if_output_is_newer_than_dist_csv():
     tmp_path = os.path.join(tempfile.mkdtemp(), 'embed_test_phate')
     os.makedirs(tmp_path, exist_ok=True)
     out_path = os.path.join(tmp_path, 'fake_phate.npz')
 
     fake_labels = np.array(['naive_frame_01_pixel_1', 'A1_1uM_vem_frame_01_pixel_2'])
     fake_embedding = np.array([[0.1, 0.2], [0.3, 0.4]])
-    np.savez(out_path, labels=fake_labels, embedding=fake_embedding)
+    dist_csv = os.path.join(tmp_path, 'dists.csv')
+    _write_cache_and_input(out_path, dist_csv, fake_labels, fake_embedding, input_is_newer=False)
 
-    # dist_csv doesn't even need to exist - if skip-if-exists works, it's never read
-    labels, embedding = get_phate_embedding('/nonexistent/path.csv', out_path, seed=42)
+    # cache is newer than its distance matrix - must be reused, so the
+    # (garbage) CSV contents are never read; cajal.utilities is stubbed to
+    # raise if a refit is attempted anyway
+    with _forbid_refit():
+        labels, embedding = get_phate_embedding(dist_csv, out_path, seed=42)
 
     assert list(labels) == list(fake_labels)
     assert np.allclose(embedding, fake_embedding)
 
-    print("PASS: get_phate_embedding skips recomputation and reloads existing output correctly")
+    print("PASS: get_phate_embedding reuses a cached embedding newer than its distance matrix")
 
 
 def test_get_phate_embedding_fits_phate_on_precomputed_distances():
@@ -176,8 +278,10 @@ def test_get_phate_embedding_fits_phate_on_precomputed_distances():
 
 if __name__ == '__main__':
     test_reformat_name_handles_underscores_in_condition_name()
-    test_get_umap_embedding_skips_if_output_exists()
+    test_get_umap_embedding_skips_if_output_is_newer_than_dist_csv()
+    test_get_umap_embedding_refits_if_dist_csv_is_newer_than_output()
     test_get_umap_embedding_fits_umap_on_precomputed_distances()
-    test_get_phate_embedding_skips_if_output_exists()
+    test_get_phate_embedding_skips_if_output_is_newer_than_dist_csv()
+    test_get_phate_embedding_refits_if_dist_csv_is_newer_than_output()
     test_get_phate_embedding_fits_phate_on_precomputed_distances()
     print("\nAll tests passed.")

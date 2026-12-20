@@ -20,11 +20,20 @@ def extracted_mask_paths(drug: str, frame: int, out_dir: str) -> tuple[str, str]
     '''
     Where extract_frame_masks writes (or has already written) a given
     frame's extracted cell/nuc masks - shared with extract_masks' own
-    skip-if-exists check so the two can't drift apart.
+    cache-staleness check so the two can't drift apart.
     '''
     cell_path = os.path.join(out_dir, 'cell', f"{drug}_frame_{str(frame).zfill(2)}_cell_mask_sampled.tiff")
     nuc_path  = os.path.join(out_dir, 'nuc',  f"{drug}_frame_{str(frame).zfill(2)}_nuc_mask_sampled.tiff")
     return cell_path, nuc_path
+
+
+def combined_mask_path(drug: str, frame: int, combined_masks_dir: str) -> str:
+    '''
+    The combined 2-layer (cell, nuc) mask TIFF a frame's extracted masks are
+    read from - shared by extract_frame_masks and the cache-staleness check
+    so the two can't drift apart.
+    '''
+    return os.path.join(combined_masks_dir, f"{drug}_frame_{str(frame).zfill(2)}_mask.tiff")
 
 
 def _extracted_pixel_ids(mask_path: str) -> set:
@@ -38,6 +47,47 @@ def _extracted_pixel_ids(mask_path: str) -> set:
     arr = tifffile.imread(mask_path)
     ids = np.unique(arr)
     return set(ids[ids != 0].tolist())
+
+
+def _frame_needs_extraction(
+    df: pd.DataFrame,
+    drug: str,
+    frame: int,
+    combined_masks_dir: str,
+    out_dir: str,
+) -> bool:
+    '''
+    Whether a frame's extracted cell/nuc masks need to be (re)written: either
+    cached file is missing, either is older than the combined mask TIFF it
+    was extracted from, or either file's baked-in pixel_id set differs from
+    the pixel_ids currently selected for that frame in df.
+
+    Inputs:
+        df:                 metadata DataFrame (must have: frame, pixel_id, sampled)
+        drug:               drug condition name
+        frame:              frame number
+        combined_masks_dir: directory containing combined {drug}_frame_YY_mask.tiff files
+        out_dir:            output directory for extracted masks
+    Outputs:
+        True if the frame must be re-extracted
+    '''
+    cell_path, nuc_path = extracted_mask_paths(drug, frame, out_dir)
+    if not (os.path.exists(cell_path) and os.path.exists(nuc_path)):
+        return True
+
+    in_path    = combined_mask_path(drug, frame, combined_masks_dir)
+    in_mtime   = os.path.getmtime(in_path)
+    if in_mtime > os.path.getmtime(cell_path) or in_mtime > os.path.getmtime(nuc_path):
+        print(f"  {drug} frame {frame}: cached masks are stale (combined mask TIFF is newer) - re-extracting")
+        return True
+
+    expected_ids = set(df[(df['frame'] == frame) & (df['sampled'])]['pixel_id'].values)
+    for layer, path in (('cell', cell_path), ('nuc', nuc_path)):
+        if _extracted_pixel_ids(path) != expected_ids:
+            print(f"  {drug} frame {frame}: cached {layer} mask is stale (selected cells changed) - re-extracting")
+            return True
+
+    return False
 
 
 def extract_frame_masks(
@@ -60,7 +110,7 @@ def extract_frame_masks(
         out_dir:            output directory for extracted masks
         pad_size:           number of zero-padding pixels added to each side
     '''
-    in_path  = os.path.join(combined_masks_dir, f"{drug}_frame_{str(frame).zfill(2)}_mask.tiff")
+    in_path  = combined_mask_path(drug, frame, combined_masks_dir)
     combined = tifffile.imread(in_path)
 
     cell_mask = combined[0]
@@ -108,27 +158,26 @@ def extract_masks(
 
     frames = sorted(df['frame'].unique())
 
-    # skip a frame only if its extracted masks are already on disk AND
-    # still match the currently selected pixel_ids for that frame - same
-    # exists-check pattern as run_cajal/get_umap_embedding/get_phate_embedding
-    # for the "already there" case, so a rerun that's only after a new
-    # downstream step (e.g. PHATE) doesn't redo this frame-by-frame mask
-    # work for nothing. But a bare exists-check alone would silently keep
-    # a STALE mask whenever the upstream metadata/selection changed since
-    # the last run (e.g. a has_mask fix in process_imaging_data) without
-    # the cached file itself being deleted - comparing the cached file's
-    # own baked-in pixel_id set against what's currently expected catches
-    # that case and re-extracts instead of reusing a cache that no longer
-    # matches selected_metadata.csv.
+    # skip a frame only if its extracted masks are already on disk AND are
+    # still valid for the current inputs, so a rerun that's only after a new
+    # downstream step (e.g. PHATE) doesn't redo this frame-by-frame mask work
+    # for nothing. Two independent staleness checks, either of which forces
+    # re-extraction:
+    #  1. mtime: same rule as shared.cajal.run_cajal.needs_recompute - if the
+    #     combined mask TIFF this frame is extracted from is newer than
+    #     EITHER cached output (e.g. process_imaging_data was rerun and
+    #     rewrote the segmentation), the cache is stale even if the selected
+    #     pixel_ids happen to be identical.
+    #  2. pixel_ids: if the upstream metadata/selection changed since the
+    #     last run (e.g. a has_mask fix) without the combined TIFF itself
+    #     changing, the cached files' own baked-in pixel_id sets no longer
+    #     match what's currently selected. BOTH the cell and nucleus layers
+    #     are checked - both are labelled by the same pixel_id and both feed
+    #     their own CAJAL run, so a stale nucleus file must not be reused
+    #     just because the cell file happens to be current.
     frames_to_extract = []
     for frame in frames:
-        cell_path, nuc_path = extracted_mask_paths(drug, frame, out_dir)
-        if not (os.path.exists(cell_path) and os.path.exists(nuc_path)):
-            frames_to_extract.append(frame)
-            continue
-        expected_ids = set(df[(df['frame'] == frame) & (df['sampled'])]['pixel_id'].values)
-        if _extracted_pixel_ids(cell_path) != expected_ids:
-            print(f"  {drug} frame {frame}: cached masks are stale (selected cells changed) - re-extracting")
+        if _frame_needs_extraction(df, drug, frame, combined_masks_dir, out_dir):
             frames_to_extract.append(frame)
 
     n_skipped = len(frames) - len(frames_to_extract)
