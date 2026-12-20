@@ -58,7 +58,7 @@ drug_response_morphology/
 │   ├── classify.py                    # m_label/k_label -> subclass (scheme passed in by each analysis's own config.py)
 │   ├── load_data.py                   # merges embedding coordinates / distance-matrix labels with metadata; exports a notebook's combined plot_data.csv
 │   ├── density_plots.py               # shared KDE-over-embedding plotting (hard-label and weighted), PNG/SVG/GIF export
-│   ├── representative_shapes.py       # k-means regions over an embedding + each region's real representative cell shape
+│   ├── representative_shapes.py       # k-means regions over an embedding (visual grouping) + each region's real-distance medoid cell shape
 │   ├── morphology_predicts_fate.py    # KNN prediction of a per-cell mixture from real (GW) morphological distance + permutation test
 │   ├── lineage_fate.py                # frame-1 lineage -> day-0 fate-mixture percentages (from a lineage_frame{N}_to_frame1.mat mapping)
 │   ├── load_all_cells.py              # loads every available cell within given frames (no classification, no sampling budget)

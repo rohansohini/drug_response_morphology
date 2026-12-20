@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
 from shared.representative_shapes import (
     assign_kmeans_regions, crop_cell_shape, pick_representative_shapes,
-    plot_embedding_by_region, plot_representative_shapes, REGION_COLORS,
+    build_label_to_index, pick_region_medoid, plot_embedding_by_region, plot_representative_shapes, REGION_COLORS,
 )
 
 
@@ -93,32 +93,129 @@ def test_crop_cell_shape_warns_when_half_width_too_small():
         print("PASS: crop_cell_shape warns when half_width can't fully contain the cell")
 
 
-def test_pick_representative_shapes_picks_the_cell_closest_to_each_centroid():
+def test_build_label_to_index_keys_by_condition_frame_and_pixel_id():
+    # two conditions share the same (frame, pixel_id) - must stay distinct
+    labels = ['naive_frame_01_pixel_5', 'vem_1uM_frame_01_pixel_5', 'naive_frame_12_pixel_7']
+    label_to_index = build_label_to_index(labels)
+    assert label_to_index == {('naive', 1, 5): 0, ('vem_1uM', 1, 5): 1, ('naive', 12, 7): 2}
+
+    try:
+        build_label_to_index(['naive_frame_01_pixel_5', 'naive_frame_1_pixel_5'])
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("expected a duplicate (condition, frame, pixel_id) label to raise")
+
+    print("PASS: build_label_to_index keys by (condition, frame, pixel_id) and rejects duplicates")
+
+
+def test_pick_region_medoid_uses_real_distance_not_2d_centroid():
+    # 4 cells: in 2D, pixel_id 10 sits exactly at the region's average
+    # position (the old centroid rule would pick it), but in REAL distance
+    # it is far from everyone - pixel_id 11 has the lowest mean real
+    # distance to the rest (1+1+5 vs 10's 5+5+5) and must win
+    dist_matrix = np.array([
+        [0, 5, 5, 5],
+        [5, 0, 1, 1],
+        [5, 1, 0, 2],
+        [5, 1, 2, 0],
+    ], dtype=float)
+    label_to_index = {('naive', 1, 10): 0, ('naive', 1, 11): 1, ('naive', 1, 12): 2, ('naive', 1, 13): 3}
+    region_df = pd.DataFrame({
+        'condition': ['naive'] * 4, 'frame': [1] * 4, 'pixel_id': [10, 11, 12, 13],
+        'dim_0': [0.0, 5.0, -5.0, 0.0], 'dim_1': [0.0, 0.0, 0.0, 6.0],
+    })
+
+    medoid = pick_region_medoid(region_df, dist_matrix, label_to_index)
+    assert medoid['pixel_id'] == 11, f"expected pixel_id 11 (lowest mean real distance), got {medoid['pixel_id']}"
+
+    # same answer regardless of chunking
+    medoid_chunked = pick_region_medoid(region_df, dist_matrix, label_to_index, chunk_size=1)
+    assert medoid_chunked['pixel_id'] == 11
+
+    print("PASS: pick_region_medoid picks the lowest-mean-real-distance cell, not the 2D-centroid cell")
+
+
+def test_pick_region_medoid_distinguishes_conditions_with_same_frame_and_pixel_id():
+    # ('vem', 1, 11) is the true medoid; ('naive', 1, 11) shares its
+    # (frame, pixel_id) but is a different cell far from everyone
+    dist_matrix = np.array([
+        [0, 9, 9, 9],
+        [9, 0, 1, 1],
+        [9, 1, 0, 3],
+        [9, 1, 3, 0],
+    ], dtype=float)
+    label_to_index = {('naive', 1, 11): 0, ('vem', 1, 11): 1, ('vem', 1, 12): 2, ('vem', 1, 13): 3}
+    region_df = pd.DataFrame({
+        'condition': ['naive', 'vem', 'vem', 'vem'], 'frame': [1] * 4, 'pixel_id': [11, 11, 12, 13],
+    })
+
+    medoid = pick_region_medoid(region_df, dist_matrix, label_to_index)
+    assert (medoid['condition'], medoid['pixel_id']) == ('vem', 11)
+
+    print("PASS: pick_region_medoid resolves cells by condition too, not just (frame, pixel_id)")
+
+
+def test_pick_region_medoid_raises_when_a_cell_is_missing_from_the_matrix():
+    dist_matrix = np.array([[0, 1], [1, 0]], dtype=float)
+    label_to_index = {('naive', 1, 10): 0, ('naive', 1, 11): 1}
+    region_df = pd.DataFrame({'condition': ['naive'] * 3, 'frame': [1] * 3, 'pixel_id': [10, 11, 999]})
+
+    try:
+        pick_region_medoid(region_df, dist_matrix, label_to_index)
+    except AssertionError as e:
+        assert "don't match" in str(e)
+    else:
+        raise AssertionError("expected a cell missing from the distance matrix to raise")
+
+    print("PASS: pick_region_medoid raises when the embedding and distance matrix don't match")
+
+
+def test_pick_representative_shapes_picks_each_regions_real_distance_medoid():
     with tempfile.TemporaryDirectory() as tmp:
         masks_dir = os.path.join(tmp, 'masks')
         os.makedirs(os.path.join(masks_dir, 'cell'))
-        mask = _write_mask_with_two_cells(os.path.join(masks_dir, 'cell', 'naive_frame_01_cell_mask_sampled.tiff'))
+        mask = np.zeros((400, 400), dtype=np.uint16)
+        for pid in range(1, 7):
+            r = 30 + 60 * (pid - 1)
+            mask[r:r + 10, r:r + 10] = pid
+        tifffile.imwrite(os.path.join(masks_dir, 'cell', 'naive_frame_01_cell_mask_sampled.tiff'), mask)
 
-        # two regions, each with points tightly around one of two centers -
-        # pixel_id 1 should win region 0 (closest to (0,0)), pixel_id 2
-        # should win region 1 (closest to (10,10))
+        # two well-separated 2D regions: pixel_ids 1-3 near (0,0), 4-6
+        # near (10,10). In each region the cell nearest the 2D centroid
+        # (pixel_id 1 and 4, sitting exactly on it) is NOT the real-
+        # distance medoid - pixel_id 2 and 6 are.
         df = pd.DataFrame({
-            'dim_0':    [0.0, 0.1, -0.1, 10.0, 10.1, 9.9],
-            'dim_1':    [0.0, 0.1, -0.1, 10.0, 10.1, 9.9],
+            'dim_0':     [0.0, 1.0, -1.0, 10.0, 11.0, 9.0],
+            'dim_1':     [0.0, 1.0, -1.0, 10.0, 11.0, 9.0],
             'condition': ['naive'] * 6,
             'frame':     [1] * 6,
-            'pixel_id':  [1, 1, 1, 2, 2, 2],
+            'pixel_id':  [1, 2, 3, 4, 5, 6],
         })
+        dist_matrix = np.full((6, 6), 20.0)
+        np.fill_diagonal(dist_matrix, 0.0)
+        # region A (rows 0-2): 1 is far from 2 and 3; 2-3 close
+        dist_matrix[0, 1] = dist_matrix[1, 0] = 8.0
+        dist_matrix[0, 2] = dist_matrix[2, 0] = 9.0
+        dist_matrix[1, 2] = dist_matrix[2, 1] = 1.0
+        # region B (rows 3-5): 6 is close to both 4 and 5
+        dist_matrix[3, 4] = dist_matrix[4, 3] = 7.0
+        dist_matrix[3, 5] = dist_matrix[5, 3] = 2.0
+        dist_matrix[4, 5] = dist_matrix[5, 4] = 2.0
+        label_to_index = build_label_to_index([f'naive_frame_01_pixel_{p}' for p in range(1, 7)])
 
-        df_r, shapes = pick_representative_shapes(df, masks_dir, 'cell', n_regions=2, half_width=20)
+        df_r, shapes = pick_representative_shapes(df, dist_matrix, label_to_index, masks_dir, 'cell', n_regions=2, half_width=20)
 
         assert len(shapes) == 2
-        assert set(shapes['pixel_id']) == {1, 2}
+        assert set(shapes['pixel_id']) == {2, 6}, f"expected the real-distance medoids {{2, 6}}, got {set(shapes['pixel_id'])}"
         for _, row in shapes.iterrows():
             assert row['crop'].shape == (40, 40)
-            assert (row['crop'] == row['pixel_id']).sum() > 0
+            assert (row['crop'] == row['pixel_id']).sum() == 100
+            medoid_in_df = df_r[df_r['pixel_id'] == row['pixel_id']].iloc[0]
+            assert row['region'] == medoid_in_df['region']
+            assert (row['dim_0'], row['dim_1']) == (medoid_in_df['dim_0'], medoid_in_df['dim_1'])
 
-        print("PASS: pick_representative_shapes picks the real cell closest to each region's own centroid")
+        print("PASS: pick_representative_shapes picks each region's real-distance medoid, not its 2D-centroid cell")
 
 
 def test_plot_embedding_by_region_runs_without_error():
@@ -134,6 +231,11 @@ def test_plot_embedding_by_region_runs_without_error():
     })
 
     fig = plot_embedding_by_region(df, 'UMAP', 'cell morphology (representative regions)')
+    assert fig is not None
+    plt.close(fig)
+
+    shapes = pd.DataFrame({'region': [0, 1], 'dim_0': [0.5, -0.5], 'dim_1': [0.1, 0.2]})
+    fig = plot_embedding_by_region(df, 'UMAP', 'cell morphology (representative regions)', shapes)
     assert fig is not None
     plt.close(fig)
 
@@ -234,7 +336,11 @@ if __name__ == '__main__':
     test_crop_cell_shape_isolates_only_the_requested_cell()
     test_crop_cell_shape_same_size_even_near_image_edge()
     test_crop_cell_shape_warns_when_half_width_too_small()
-    test_pick_representative_shapes_picks_the_cell_closest_to_each_centroid()
+    test_build_label_to_index_keys_by_condition_frame_and_pixel_id()
+    test_pick_region_medoid_uses_real_distance_not_2d_centroid()
+    test_pick_region_medoid_distinguishes_conditions_with_same_frame_and_pixel_id()
+    test_pick_region_medoid_raises_when_a_cell_is_missing_from_the_matrix()
+    test_pick_representative_shapes_picks_each_regions_real_distance_medoid()
     test_plot_embedding_by_region_runs_without_error()
     test_plot_representative_shapes_runs_without_error()
     test_plot_representative_shapes_handles_a_single_region()
