@@ -1,6 +1,5 @@
 import numpy as np
 import matplotlib.pyplot as plt
-from scipy.stats import mannwhitneyu
 
 
 def nearest_neighbor_indices(dist_matrix, k):
@@ -153,7 +152,8 @@ def plot_permutation_test(observed_errors, null_errors, p_value, title=None):
         observed_errors: (n,) from knn_prediction_permutation_test
         null_errors:     from knn_prediction_permutation_test
         p_value:         from knn_prediction_permutation_test (one-sided
-                         Mann-Whitney U testing real < null)
+                         permutation p-value: real mean error vs. the
+                         distribution of permutation-mean errors)
         title:           plot title, or None for no title
     Outputs:
         fig: caller saves/closes this
