@@ -150,13 +150,13 @@ def pair_distance_permutation_test(dist_matrix: np.ndarray, canonical_pairs: lis
     return observed_distances, null_distances, p_value, effect_size
 
 
-def bootstrap_cluster_effect_size(dist_matrix: np.ndarray, canonical_pairs: list[tuple[int, int, int, int, int, int, int]],
-                                   pool_by_frame_and_age_dict: dict, n_null_per_pair: int = 100,
-                                   n_bootstrap: int = 2000, seed: int = 42) -> np.ndarray:
+def _bootstrap_resampled_distances(dist_matrix: np.ndarray, canonical_pairs: list[tuple[int, int, int, int, int, int, int]],
+                                    pool_by_frame_and_age_dict: dict, n_null_per_pair: int, n_bootstrap: int, seed: int):
     '''
-    Bootstrap distribution of the rank-biserial effect size, resampling
-    WHOLE LINEAGE TREES (by lin_id) with replacement rather than
-    individual pairs.
+    Yields (observed_distances, null_distances) for each of n_bootstrap
+    resamples of WHOLE LINEAGE TREES (by lin_id) with replacement, rather
+    than individual pairs - shared by every bootstrap statistic below, so
+    the resampling itself (and its RNG stream) lives in exactly one place.
 
     pair_distance_permutation_test already fixes two sources of
     non-independence (one observation per relationship, and a
@@ -170,10 +170,6 @@ def bootstrap_cluster_effect_size(dist_matrix: np.ndarray, canonical_pairs: list
     preserved rather than broken the way resampling individual pairs
     would.
 
-    Used to get a confidence interval on the effect size that properly
-    accounts for this - e.g. a 95% CI excluding 0 is a formally
-    justified "these cells are more related than chance" conclusion.
-
     Inputs:
         dist_matrix, pool_by_frame_and_age_dict, n_null_per_pair: see pair_distance_permutation_test
         canonical_pairs: from shared.lineage_tree.canonical_index_pairs -
@@ -181,11 +177,9 @@ def bootstrap_cluster_effect_size(dist_matrix: np.ndarray, canonical_pairs: list
         n_bootstrap:     number of bootstrap resamples
         seed:            RNG seed, for reproducibility
     Outputs:
-        effect_sizes: (<= n_bootstrap,) one rank-biserial effect size per
-                      resampled set of trees - a resample with zero
-                      surviving pairs (possible with very few lineages)
-                      contributes nothing, so this can have fewer than
-                      n_bootstrap entries
+        (observed_distances, null_distances) per resample - a resample
+        with zero surviving pairs (possible with very few lineages)
+        yields nothing, so this can yield fewer than n_bootstrap times
     '''
     lin_ids = sorted({lin_id for *_, lin_id in canonical_pairs})
     assert lin_ids, "no canonical pairs to bootstrap - nothing to resample"
@@ -195,7 +189,6 @@ def bootstrap_cluster_effect_size(dist_matrix: np.ndarray, canonical_pairs: list
         pairs_by_lin.setdefault(pair[-1], []).append(pair)
 
     rng = np.random.default_rng(seed)
-    effect_sizes = []
     for _ in range(n_bootstrap):
         resampled_lin_ids = rng.choice(lin_ids, size=len(lin_ids), replace=True)
         resampled_pairs = [pair for lin_id in resampled_lin_ids for pair in pairs_by_lin[lin_id]]
@@ -207,10 +200,74 @@ def bootstrap_cluster_effect_size(dist_matrix: np.ndarray, canonical_pairs: list
         if len(null_distances) == 0:
             continue
 
+        yield observed_distances, null_distances
+
+
+def bootstrap_cluster_effect_size(dist_matrix: np.ndarray, canonical_pairs: list[tuple[int, int, int, int, int, int, int]],
+                                   pool_by_frame_and_age_dict: dict, n_null_per_pair: int = 100,
+                                   n_bootstrap: int = 2000, seed: int = 42) -> np.ndarray:
+    '''
+    Bootstrap distribution of the rank-biserial effect size (see
+    _bootstrap_resampled_distances for why resampling happens at the
+    lineage-TREE level rather than the individual-pair level).
+
+    Used to get a confidence interval on the effect size that properly
+    accounts for within-tree correlation - e.g. a 95% CI excluding 0 is a
+    formally justified "these cells are more related than chance"
+    conclusion.
+
+    Inputs:
+        dist_matrix, pool_by_frame_and_age_dict, n_null_per_pair, n_bootstrap, seed: see _bootstrap_resampled_distances
+        canonical_pairs: see _bootstrap_resampled_distances
+    Outputs:
+        effect_sizes: (<= n_bootstrap,) one rank-biserial effect size per resampled set of trees
+    '''
+    effect_sizes = []
+    for observed_distances, null_distances in _bootstrap_resampled_distances(
+        dist_matrix, canonical_pairs, pool_by_frame_and_age_dict, n_null_per_pair, n_bootstrap, seed,
+    ):
         result = mannwhitneyu(observed_distances, null_distances, alternative='less')
         effect_sizes.append(1 - 2 * result.statistic / (len(observed_distances) * len(null_distances)))
 
     return np.array(effect_sizes)
+
+
+def bootstrap_fold_change(dist_matrix: np.ndarray, canonical_pairs: list[tuple[int, int, int, int, int, int, int]],
+                           pool_by_frame_and_age_dict: dict, n_null_per_pair: int = 100,
+                           n_bootstrap: int = 2000, seed: int = 42) -> np.ndarray:
+    '''
+    Bootstrap distribution of FOLD CHANGE - median frame-and-age-matched
+    random-pair distance divided by median real-pair distance - using the
+    exact same tree-level resampling as bootstrap_cluster_effect_size
+    (see _bootstrap_resampled_distances for why that matters).
+
+    This is the "fold over random cells" number a bar chart reports (see
+    plot_fold_change_bars), but with a proper bootstrap CI instead of a
+    bare point estimate, and computed from the real CAJAL distance
+    matrix plus a frame-and-age-matched null - never a UMAP/PHATE
+    projection (which distorts distances) or a null pooled across every
+    age-since-division in the frame (see pair_distance_permutation_test's
+    own docstring for why both matter: either one alone can manufacture
+    an apparent fold change with zero real inherited similarity).
+
+    Fold > 1 means real pairs are CLOSER than random pairs (more
+    similar, the expected direction if relatedness predicts morphology);
+    fold == 1 means no difference; fold < 1 means real pairs are farther
+    apart than random pairs.
+
+    Inputs:
+        dist_matrix, pool_by_frame_and_age_dict, n_null_per_pair, n_bootstrap, seed: see _bootstrap_resampled_distances
+        canonical_pairs: see _bootstrap_resampled_distances
+    Outputs:
+        fold_changes: (<= n_bootstrap,) one fold-change value per resampled set of trees
+    '''
+    fold_changes = []
+    for observed_distances, null_distances in _bootstrap_resampled_distances(
+        dist_matrix, canonical_pairs, pool_by_frame_and_age_dict, n_null_per_pair, n_bootstrap, seed,
+    ):
+        fold_changes.append(np.median(null_distances) / np.median(observed_distances))
+
+    return np.array(fold_changes)
 
 
 def plot_pair_similarity_test(observed: dict[str, tuple[np.ndarray, np.ndarray, float]],
@@ -274,6 +331,76 @@ def plot_pair_similarity_test(observed: dict[str, tuple[np.ndarray, np.ndarray, 
     # small to see by eye, even when Mann-Whitney correctly detects it
     ax.set_yscale('log', base=2)
     ax.set_ylabel('pairwise CAJAL distance (log₂ scale)')
+    if title is not None:
+        ax.set_title(title)
+
+    fig.tight_layout()
+    return fig
+
+
+def plot_fold_change_bars(groups: dict[str, dict[str, np.ndarray | None]],
+                           ylabel: str = 'morphology similarity\n(fold over random cells)',
+                           title: str = None) -> plt.Figure:
+    '''
+    Grouped bar chart of fold change - one group of bars per outer key
+    (e.g. a condition like 'untreated'/'vemurafenib'), one bar per inner
+    key within that group (e.g. 'random cells', 'same family', 'sisters') -
+    the same layout as a classic "fold over control" figure, but every
+    bar backed by bootstrap_fold_change's own tree-level-resampled
+    distribution rather than a bare point estimate: bar height is that
+    distribution's median, and the error bar is its 2.5/97.5 percentile
+    interval.
+
+    A bar whose value is None (e.g. 'random cells', which is fold == 1
+    by construction - it's the denominator these are fold changes
+    RELATIVE TO, not itself an estimated quantity) is drawn at 1 with no
+    error bar.
+
+    Inputs:
+        groups: {group_label: {bar_label: bootstrap_fold_change(...) or None}},
+                e.g. {'untreated': {'random cells': None, 'same family': array([...]), 'sisters': array([...])},
+                      'vemurafenib': {'random cells': None, 'same family': array([...]), 'sisters': array([...])}}
+        ylabel: y-axis label
+        title:  plot title, or None for no title
+    Outputs:
+        fig: caller saves/closes this
+    '''
+    base_colors = ['tab:grey', 'tab:blue', 'tab:orange', 'tab:green', 'tab:purple']
+    assert len(groups) <= len(base_colors), f"plot_fold_change_bars only has {len(base_colors)} colors defined"
+
+    fig, ax = plt.subplots(figsize=(1.8 * len(groups) + 1.5, 5))
+
+    xticks, xticklabels = [], []
+    for group_i, (group_label, bars) in enumerate(groups.items()):
+        bar_labels = list(bars.keys())
+        n_bars = len(bar_labels)
+        bar_width = 0.8 / n_bars
+        for bar_i, bar_label in enumerate(bar_labels):
+            x = group_i - 0.4 + bar_width * (bar_i + 0.5)
+            # lightest -> darkest across a group's own bars (matches the
+            # usual reading order random -> same family -> sisters:
+            # weakest to strongest relatedness)
+            alpha = 0.3 + 0.7 * (bar_i / max(1, n_bars - 1))
+            bootstrap = bars[bar_label]
+
+            if bootstrap is None:
+                ax.bar(x, 1.0, width=bar_width * 0.9, color=base_colors[group_i], alpha=alpha)
+            else:
+                median  = np.median(bootstrap)
+                lo, hi  = np.percentile(bootstrap, [2.5, 97.5])
+                ax.bar(x, median, width=bar_width * 0.9, color=base_colors[group_i], alpha=alpha,
+                       yerr=[[median - lo], [hi - median]], capsize=4, ecolor='black')
+
+            xticks.append(x)
+            xticklabels.append(bar_label)
+
+    ax.axhline(1.0, color='black', linestyle='--', linewidth=1)
+    ax.set_xticks(xticks)
+    ax.set_xticklabels(xticklabels, rotation=30, ha='right')
+    for group_i, group_label in enumerate(groups):
+        ax.text(group_i, -0.08, group_label, transform=ax.get_xaxis_transform(), ha='center', va='top',
+                fontsize=11, fontweight='bold')
+    ax.set_ylabel(ylabel)
     if title is not None:
         ax.set_title(title)
 

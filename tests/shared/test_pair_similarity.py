@@ -10,7 +10,8 @@ matplotlib.use('Agg')
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 from shared.pair_similarity import (
-    pair_distance_permutation_test, bootstrap_cluster_effect_size, plot_pair_similarity_test,
+    pair_distance_permutation_test, bootstrap_cluster_effect_size, bootstrap_fold_change,
+    plot_pair_similarity_test, plot_fold_change_bars,
 )
 
 
@@ -290,6 +291,114 @@ def test_plot_pair_similarity_test_draws_one_violin_pair_per_group_with_no_legen
     print("PASS: plot_pair_similarity_test draws its own null+real violin pair per group, no legend")
 
 
+def test_bootstrap_fold_change_near_one_for_no_effect():
+    rng = np.random.default_rng(0)
+    n = 100
+    dist = make_distance_matrix(n, rng) + 1.0   # no artificial closeness injected anywhere
+    canonical_pairs = [(2 * i, 2 * i + 1, 1, 1, 0, 0, i) for i in range(20)]
+    pool_by_frame_and_age_dict = {(1, 0): list(range(n))}
+
+    fold_changes = bootstrap_fold_change(dist, canonical_pairs, pool_by_frame_and_age_dict, n_null_per_pair=50, n_bootstrap=500, seed=1)
+    ci_low, ci_high = np.percentile(fold_changes, [2.5, 97.5])
+    assert ci_low < 1.0 < ci_high, f"expected a bootstrap CI spanning 1 when there's no real effect, got [{ci_low}, {ci_high}]"
+    print("PASS: bootstrap_fold_change gives a CI spanning 1 when there's no real effect")
+
+
+def test_bootstrap_fold_change_above_one_for_a_real_effect():
+    rng = np.random.default_rng(0)
+    n = 100
+    dist = make_distance_matrix(n, rng) + 1.0
+    canonical_pairs = []
+    idx = 0
+    for lin_id in range(20):
+        dist[idx, idx + 1] = dist[idx + 1, idx] = 0.1 + rng.random() * 0.05   # real pairs much closer than the pool
+        canonical_pairs.append((idx, idx + 1, 1, 1, 0, 0, lin_id))
+        idx += 2
+    pool_by_frame_and_age_dict = {(1, 0): list(range(n))}
+
+    fold_changes = bootstrap_fold_change(dist, canonical_pairs, pool_by_frame_and_age_dict, n_null_per_pair=50, n_bootstrap=500, seed=1)
+    ci_low, ci_high = np.percentile(fold_changes, [2.5, 97.5])
+    assert ci_low > 1.0, f"expected a bootstrap CI entirely above 1 for a clear real effect, got [{ci_low}, {ci_high}]"
+    print("PASS: bootstrap_fold_change gives a CI entirely above 1 for a clear real effect")
+
+
+def test_bootstrap_fold_change_is_more_variable_when_pairs_cluster_in_fewer_lineages():
+    # same logic as bootstrap_cluster_effect_size's own version of this
+    # test: 20 pairs total, either 20 independent lineages (1 pair each)
+    # or 4 lineages of 5 pairs each (so really only 4 independent pieces
+    # of information) - resampling by lin_id should show noticeably MORE
+    # bootstrap spread in the "few lineages" case
+    n_pairs = 20
+    n = 2 * n_pairs
+    pool_by_frame_and_age_dict = {(1, 0): list(range(n))}
+
+    rng = np.random.default_rng(0)
+    dist_many = make_distance_matrix(n, rng) + 2.0
+    pairs_many = []
+    for i in range(n_pairs):
+        d = 1.0 + rng.normal(0, 0.3)
+        dist_many[2 * i, 2 * i + 1] = dist_many[2 * i + 1, 2 * i] = d
+        pairs_many.append((2 * i, 2 * i + 1, 1, 1, 0, 0, i))
+
+    rng = np.random.default_rng(0)
+    dist_few = make_distance_matrix(n, rng) + 2.0
+    pairs_few = []
+    rng_lineage = np.random.default_rng(1)
+    n_lineages_few = 4
+    pairs_per_lineage = n_pairs // n_lineages_few
+    for lin_id in range(n_lineages_few):
+        d = 1.0 + rng_lineage.normal(0, 0.3)
+        for k in range(pairs_per_lineage):
+            i = lin_id * pairs_per_lineage + k
+            dist_few[2 * i, 2 * i + 1] = dist_few[2 * i + 1, 2 * i] = d
+            pairs_few.append((2 * i, 2 * i + 1, 1, 1, 0, 0, lin_id))
+
+    fc_many = bootstrap_fold_change(dist_many, pairs_many, pool_by_frame_and_age_dict, n_null_per_pair=50, n_bootstrap=1000, seed=5)
+    fc_few  = bootstrap_fold_change(dist_few, pairs_few, pool_by_frame_and_age_dict, n_null_per_pair=50, n_bootstrap=1000, seed=5)
+
+    assert fc_few.std() > fc_many.std() * 1.3, (
+        f"expected notably MORE bootstrap variability when the same 20 pairs are clustered into just "
+        f"4 lineages (std={fc_few.std():.4f}) than when spread across 20 independent lineages "
+        f"(std={fc_many.std():.4f})"
+    )
+    print("PASS: bootstrap_fold_change is more variable when the same pairs cluster into fewer lineages")
+
+
+def test_plot_fold_change_bars_runs_and_draws_reference_bars_at_one():
+    rng = np.random.default_rng(0)
+    fig = plot_fold_change_bars({
+        'untreated': {
+            'random cells': None,
+            'same family': rng.normal(1.6, 0.1, 500),
+            'sisters':     rng.normal(2.8, 0.2, 500),
+        },
+        'vemurafenib': {
+            'random cells': None,
+            'same family': rng.normal(1.6, 0.1, 500),
+            'sisters':     rng.normal(2.5, 0.2, 500),
+        },
+    }, title='test')
+    assert fig is not None
+
+    ax = fig.axes[0]
+    bar_heights = [p.get_height() for p in ax.patches]
+    n_reference_bars = sum(abs(h - 1.0) < 1e-9 for h in bar_heights)
+    assert n_reference_bars == 2, f"expected exactly 2 'random cells' reference bars drawn at 1.0 (one per group), found {n_reference_bars}"
+    print("PASS: plot_fold_change_bars runs and draws its reference bar(s) at exactly 1.0")
+
+
+def test_plot_fold_change_bars_rejects_too_many_groups():
+    rng = np.random.default_rng(0)
+    groups = {f'group{i}': {'random cells': None, 'sisters': rng.normal(2, 0.1, 100)} for i in range(6)}
+    try:
+        plot_fold_change_bars(groups)
+    except AssertionError as e:
+        assert 'colors' in str(e)
+        print("PASS: plot_fold_change_bars rejects more groups than it has colors for")
+        return
+    raise AssertionError("expected plot_fold_change_bars to raise with too many groups")
+
+
 def test_plot_pair_similarity_test_rejects_too_many_labels():
     rng = np.random.default_rng(0)
     observed = {f'group{i}': (rng.normal(0.3, 0.05, 10), rng.normal(0.5, 0.1, 100), 0.1) for i in range(6)}
@@ -311,7 +420,12 @@ if __name__ == '__main__':
     test_bootstrap_cluster_effect_size_ci_excludes_zero_for_a_real_effect()
     test_bootstrap_cluster_effect_size_ci_includes_zero_for_no_effect()
     test_bootstrap_cluster_effect_size_is_more_variable_when_pairs_cluster_in_fewer_lineages()
+    test_bootstrap_fold_change_near_one_for_no_effect()
+    test_bootstrap_fold_change_above_one_for_a_real_effect()
+    test_bootstrap_fold_change_is_more_variable_when_pairs_cluster_in_fewer_lineages()
     test_plot_pair_similarity_test_runs_with_multiple_markers()
     test_plot_pair_similarity_test_draws_one_violin_pair_per_group_with_no_legend()
     test_plot_pair_similarity_test_rejects_too_many_labels()
+    test_plot_fold_change_bars_runs_and_draws_reference_bars_at_one()
+    test_plot_fold_change_bars_rejects_too_many_groups()
     print("\nAll tests passed.")
