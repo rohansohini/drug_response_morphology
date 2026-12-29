@@ -11,7 +11,7 @@ from shared.lineage_tree import (
     build_segments, find_sister_pairs, find_cousin_pairs, find_relative_pairs,
     observations_in_range, real_index_pairs, pool_in_range,
     canonical_pair_observation, canonical_index_pairs,
-    build_age_by_cell, pool_by_frame_and_age,
+    build_age_by_cell, pool_by_frame_and_age, build_group_by_cell,
 )
 
 
@@ -310,11 +310,26 @@ def test_canonical_pair_observation_picks_the_earliest_surviving_frame():
     # earliest SURVIVING frame is 3, not 1 (outside frame_range) or 2.
     # The segment's true birth frame is 1, so age at frame 3 is 2.
     label_to_index = {(1, 1): 0, (3, 1): 1, (4, 1): 2}
-    assert canonical_pair_observation(segment, (2, 4), label_to_index) == (3, 2, 1)
+    assert canonical_pair_observation(segment, (2, 4), label_to_index) == (3, 2, None, 1), (
+        "group defaults to None when no group_by_cell is given"
+    )
 
     # nothing survives in range at all
     assert canonical_pair_observation(segment, (10, 20), label_to_index) is None
     print("PASS: canonical_pair_observation picks the earliest surviving (in-range, CAJAL-embedded) frame, with its age since birth")
+
+
+def test_canonical_pair_observation_includes_its_own_group_when_given():
+    df = make_df([
+        (1, 1, 1, 0, 1),
+        (1, 2, 2, 1, 1), (1, 3, 3, 2, 1), (1, 4, 4, 3, 1),
+    ])
+    segment = build_segments(df)[0]
+    label_to_index = {(1, 1): 0, (3, 1): 1, (4, 1): 2}
+    group_by_cell = {(1, 1): 'dying', (3, 1): 'persister', (4, 1): 'persister'}
+
+    assert canonical_pair_observation(segment, (2, 4), label_to_index, group_by_cell) == (3, 2, 'persister', 1)
+    print("PASS: canonical_pair_observation includes the observation's own group when group_by_cell is given")
 
 
 def test_canonical_pair_observation_age_is_zero_right_at_birth():
@@ -356,11 +371,28 @@ def test_canonical_index_pairs_collapses_each_relationship_to_one_observation():
     label_to_index = {(3, 10): 0, (4, 10): 1, (3, 20): 2, (4, 20): 3}
 
     pairs = canonical_index_pairs(sister_pairs, (3, 4), label_to_index)
-    assert pairs == [(0, 2, 3, 3, 1, 1, 1)], (
+    assert pairs == [(0, 2, 3, 3, 1, 1, None, None, 1)], (
         f"expected exactly ONE entry (A's frame-3 index, B's frame-3 index, frame 3, frame 3, "
-        f"age 1, age 1, lin_id 1), not every frame combination, got {pairs}"
+        f"age 1, age 1, group None, group None, lin_id 1), not every frame combination, got {pairs}"
     )
     print("PASS: canonical_index_pairs collapses one true relationship with many surviving frame combinations down to exactly one observation")
+
+
+def test_canonical_index_pairs_includes_each_sides_own_group_when_given():
+    df = make_df([
+        (1, 1, 1, 0, 1),
+        (1, 2, 2, 1, 1), (1, 2, 3, 1, 2),   # A, B born at frame 2 (the one division)
+    ])
+    segments = build_segments(df)
+    sister_pairs = find_sister_pairs(segments)
+    label_to_index = {(2, 1): 0, (2, 2): 1}
+    group_by_cell = {(2, 1): 'proliferator', (2, 2): 'dying'}
+
+    pairs = canonical_index_pairs(sister_pairs, (2, 2), label_to_index, group_by_cell)
+    assert pairs == [(0, 1, 2, 2, 0, 0, 'proliferator', 'dying', 1)], (
+        "a real pair's own two sides keep their own (possibly different) groups, not forced to match"
+    )
+    print("PASS: canonical_index_pairs carries each side's own group through, even when the two sides differ")
 
 
 def test_canonical_index_pairs_drops_a_pair_missing_either_side():
@@ -408,11 +440,41 @@ def test_pool_by_frame_and_age_groups_by_both_and_respects_range():
     label_to_index = {(1, 100): 0, (1, 200): 1, (1, 300): 2, (2, 400): 3, (3, 500): 4}
 
     pools = pool_by_frame_and_age(label_to_index, (1, 2), age_by_cell)
-    assert sorted(pools[(1, 0)]) == [0, 2], "the two age-0 cells at frame 1 share a bucket"
-    assert pools[(1, 2)] == [1], "the age-2 cell at frame 1 is in its OWN bucket, not mixed with the age-0 cells"
-    assert pools[(2, 0)] == [3]
-    assert (3, 0) not in pools, "frame 3 is outside the requested range, should not appear at all"
+    assert sorted(pools[(1, 0, None)]) == [0, 2], "the two age-0 cells at frame 1 share a bucket (group defaults to None)"
+    assert pools[(1, 2, None)] == [1], "the age-2 cell at frame 1 is in its OWN bucket, not mixed with the age-0 cells"
+    assert pools[(2, 0, None)] == [3]
+    assert (3, 0, None) not in pools, "frame 3 is outside the requested range, should not appear at all"
     print("PASS: pool_by_frame_and_age groups embedded cells by (frame, age), restricted to the given range")
+
+
+def test_pool_by_frame_and_age_also_stratifies_by_group_when_given():
+    # two cells sharing the same (frame, age) but DIFFERENT groups must
+    # land in different buckets
+    df = make_df([
+        (1, 1, 1, 0, 100),   # age 0 at frame 1
+        (2, 1, 2, 0, 200),   # also age 0 at frame 1, but a different lin_id/group
+    ])
+    segments = build_segments(df)
+    age_by_cell = build_age_by_cell(segments)
+    label_to_index = {(1, 100): 0, (1, 200): 1}
+    group_by_cell = {(1, 100): 'proliferator', (1, 200): 'dying'}
+
+    pools = pool_by_frame_and_age(label_to_index, (1, 1), age_by_cell, group_by_cell)
+    assert pools[(1, 0, 'proliferator')] == [0]
+    assert pools[(1, 0, 'dying')] == [1]
+    assert (1, 0, None) not in pools, "no cell should land in the group=None bucket once group_by_cell is given"
+    print("PASS: pool_by_frame_and_age additionally splits (frame, age) buckets by group when group_by_cell is given")
+
+
+def test_build_group_by_cell_normalizes_nan_to_none():
+    df = pd.DataFrame({
+        'frame': [1, 1, 2],
+        'pixel_id': [10, 20, 10],
+        'm_label': [1.0, float('nan'), 3.0],
+    })
+    group_by_cell = build_group_by_cell(df, 'm_label')
+    assert group_by_cell == {(1, 10): 1.0, (1, 20): None, (2, 10): 3.0}
+    print("PASS: build_group_by_cell normalizes NaN to a single consistent None sentinel")
 
 
 def test_pool_by_frame_and_age_raises_on_a_cell_missing_from_age_by_cell():
@@ -472,10 +534,14 @@ if __name__ == '__main__':
     test_pool_in_range_filters_by_frame_only()
     test_canonical_pair_observation_picks_the_earliest_surviving_frame()
     test_canonical_pair_observation_age_is_zero_right_at_birth()
+    test_canonical_pair_observation_includes_its_own_group_when_given()
     test_canonical_index_pairs_collapses_each_relationship_to_one_observation()
+    test_canonical_index_pairs_includes_each_sides_own_group_when_given()
     test_canonical_index_pairs_drops_a_pair_missing_either_side()
     test_build_age_by_cell_counts_frames_since_each_segments_own_birth()
     test_pool_by_frame_and_age_groups_by_both_and_respects_range()
+    test_pool_by_frame_and_age_also_stratifies_by_group_when_given()
+    test_build_group_by_cell_normalizes_nan_to_none()
     test_pool_by_frame_and_age_raises_on_a_cell_missing_from_age_by_cell()
     test_division_with_more_than_two_daughters_raises_clearly()
     test_predecessor_appearing_after_successor_raises_clearly()

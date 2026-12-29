@@ -6,15 +6,18 @@ from scipy.stats import mannwhitneyu
 def _draw_matched_null(dist_matrix: np.ndarray, canonical_pairs, pool_by_frame_and_age_dict: dict,
                         n_null_per_pair: int, rng: np.random.Generator) -> np.ndarray:
     '''
-    For each canonical pair's own (frame_a, age_a) and (frame_b, age_b),
-    draw n_null_per_pair individual frame-AND-age-matched random-pair
-    distances (one side drawn from (frame_a, age_a)'s own pool, the
-    other from (frame_b, age_b)'s) - grouped by distinct 4-tuple rather
-    than looped one pair at a time, since many pairs typically share the
-    same (frame, age) combination and a vectorized draw per GROUP is far
-    cheaper than one per pair (this matters most inside
-    bootstrap_cluster_effect_size, which redraws the whole null many
-    times over).
+    For each canonical pair's own (frame_a, age_a, group_a) and
+    (frame_b, age_b, group_b) - group being, e.g., each side's own
+    m_label fate class, if shared.lineage_tree.canonical_index_pairs was
+    given a group_by_cell, or just None on both sides otherwise - draw
+    n_null_per_pair individual frame-AND-age-(AND-group-, if used)
+    matched random-pair distances (one side drawn from (frame_a, age_a,
+    group_a)'s own pool, the other from (frame_b, age_b, group_b)'s) -
+    grouped by distinct bucket-pair rather than looped one real pair at
+    a time, since many real pairs typically share the same bucket and a
+    vectorized draw per BUCKET-PAIR is far cheaper than one per real
+    pair (this matters most inside bootstrap_cluster_effect_size, which
+    redraws the whole null many times over).
 
     Matching on age as well as frame matters because a sister pair's own
     canonical observation is usually right at their shared division (age
@@ -23,22 +26,38 @@ def _draw_matched_null(dist_matrix: np.ndarray, canonical_pairs, pool_by_frame_a
     morphology drifts with age-since-division, age-synchronized sisters
     would look more alike than an age-mixed random pair even with zero
     real inherited similarity (see canonical_index_pairs' own docstring).
+    Matching on group (when used) rules out the same shape of confound
+    for any category that's both heritable along a lineage and
+    correlated with morphology (e.g. m_label: assigned once per day-0
+    cell and propagated to every descendant, so siblings/cousins are far
+    more likely to share one than two random cells are).
 
     A drawn pair where both sides land on the SAME cell has distance 0 by
     definition, which would bias the null downward - only possible when
-    (frame_a, age_a) == (frame_b, age_b) (pool_a and pool_b are otherwise
-    disjoint, since an index belongs to exactly one (frame, age) bucket)
-    - redraw just those positions.
+    (frame_a, age_a, group_a) == (frame_b, age_b, group_b) (pool_a and
+    pool_b are otherwise disjoint, since an index belongs to exactly one
+    bucket) - redraw just those positions. If that bucket has only ONE
+    cell in it, every draw collides with itself and there is no valid
+    null to redraw into - asserted below rather than looping forever,
+    since this got more likely once a finer-grained group (e.g. m_label)
+    narrows each bucket further.
     '''
-    pairs_by_bucket_combo: dict[tuple[tuple[int, int], tuple[int, int]], int] = {}
-    for idx_a, idx_b, frame_a, frame_b, age_a, age_b, *_ in canonical_pairs:
-        key = ((frame_a, age_a), (frame_b, age_b))
+    pairs_by_bucket_combo: dict[tuple[tuple, tuple], int] = {}
+    for idx_a, idx_b, frame_a, frame_b, age_a, age_b, group_a, group_b, *_ in canonical_pairs:
+        key = ((frame_a, age_a, group_a), (frame_b, age_b, group_b))
         pairs_by_bucket_combo[key] = pairs_by_bucket_combo.get(key, 0) + 1
 
     null_distances_parts = []
     for (bucket_a, bucket_b), count in pairs_by_bucket_combo.items():
         pool_a = np.asarray(pool_by_frame_and_age_dict[bucket_a])
         pool_b = np.asarray(pool_by_frame_and_age_dict[bucket_b])
+        if bucket_a == bucket_b:
+            assert len(pool_a) >= 2, (
+                f"bucket {bucket_a} has only 1 CAJAL-embedded cell, but a real pair's own null needs "
+                f"a DIFFERENT cell from the same (frame, age, group) bucket to compare against - every "
+                f"draw would collide with itself forever. Widen the bucket (e.g. drop group-matching, "
+                f"or relax age-matching) or increase the per-frame sample size."
+            )
         n_draws = count * n_null_per_pair
         a = rng.choice(pool_a, size=n_draws)
         b = rng.choice(pool_b, size=n_draws)
@@ -110,18 +129,27 @@ def pair_distance_permutation_test(dist_matrix: np.ndarray, canonical_pairs: lis
                                     UMAP/PHATE projection, which distorts
                                     distances
         canonical_pairs:            [(idx_a, idx_b, frame_a, frame_b,
-                                    age_a, age_b, lin_id), ...] from
+                                    age_a, age_b, group_a, group_b,
+                                    lin_id), ...] from
                                     shared.lineage_tree.canonical_index_pairs -
                                     the actual sister (or cousin) pairs,
                                     one observation per relationship
-        pool_by_frame_and_age_dict: {(frame, age): [idx, ...]} from
-                                    shared.lineage_tree.pool_by_frame_and_age -
+                                    (group_a/group_b are None/None unless
+                                    canonical_index_pairs was given a
+                                    group_by_cell, e.g. m_label)
+        pool_by_frame_and_age_dict: {(frame, age, group): [idx, ...]}
+                                    from shared.lineage_tree.pool_by_frame_and_age -
                                     every embedded cell within the frame
                                     range being tested, grouped by its
-                                    own (frame, age-since-last-division)
-        n_null_per_pair:            number of frame-and-age-matched
-                                    random pairs drawn PER real pair,
-                                    pooled into one null distribution
+                                    own (frame, age-since-last-division,
+                                    group) (group always None unless
+                                    pool_by_frame_and_age was given a
+                                    group_by_cell too - must match
+                                    canonical_pairs' own group_by_cell)
+        n_null_per_pair:            number of frame-and-age-(and-group-,
+                                    if used) matched random pairs drawn
+                                    PER real pair, pooled into one null
+                                    distribution
         seed:                        RNG seed, for reproducibility
     Outputs:
         observed_distances: (len(canonical_pairs),) the real pairs' own distances
