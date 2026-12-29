@@ -397,12 +397,43 @@ def plot_fold_change_bars(groups: dict[str, dict[str, np.ndarray | None]],
     ax.axhline(1.0, color='black', linestyle='--', linewidth=1)
     ax.set_xticks(xticks)
     ax.set_xticklabels(xticklabels, rotation=30, ha='right')
-    for group_i, group_label in enumerate(groups):
-        ax.text(group_i, -0.08, group_label, transform=ax.get_xaxis_transform(), ha='center', va='top',
-                fontsize=11, fontweight='bold')
     ax.set_ylabel(ylabel)
     if title is not None:
         ax.set_title(title)
 
+    # draw the group labels (e.g. 'before-drug') below the rotated bar
+    # labels, not fig.tight_layout()'s own bottom margin - tight_layout
+    # only reserves room for the axes' real tick labels, and has no idea
+    # this second row of text exists, so it would otherwise overlap the
+    # rotated labels above it. Render once off-screen first to measure
+    # how far those rotated labels actually extend below the axis (their
+    # height varies with label length/figure width), then place the
+    # group labels just under that, and only then reserve bottom margin
+    # for both rows together.
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    tick_label_bottom_fig = min(
+        label.get_window_extent(renderer).y0 for label in ax.get_xticklabels()
+    )
+    axis_bottom_fig = ax.get_window_extent(renderer).y0
+    tick_label_depth_axes = (axis_bottom_fig - tick_label_bottom_fig) / ax.get_window_extent(renderer).height
+
+    group_label_y = -(tick_label_depth_axes + 0.05)
+    for group_i, group_label in enumerate(groups):
+        ax.text(group_i, group_label_y, group_label, transform=ax.get_xaxis_transform(), ha='center', va='top',
+                fontsize=11, fontweight='bold')
+
     fig.tight_layout()
+    fig.canvas.draw()
+    group_label_bottom_fig = min(
+        t.get_window_extent(fig.canvas.get_renderer()).y0 for t in ax.texts
+    )
+    if group_label_bottom_fig < 0:
+        # tight_layout() still doesn't know about the group labels - pad
+        # the bottom margin by however far they poke past the figure's
+        # own bottom edge
+        fig_height_px = fig.get_window_extent(fig.canvas.get_renderer()).height
+        extra = -group_label_bottom_fig / fig_height_px + 0.02
+        fig.subplots_adjust(bottom=fig.subplotpars.bottom + extra)
+
     return fig
