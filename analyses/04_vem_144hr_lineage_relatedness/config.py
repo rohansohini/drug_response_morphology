@@ -152,3 +152,68 @@ TEST_SEED       = 42
 #  properly accounts for pairs sharing ancestry within one tree.
 N_BOOTSTRAP      = 2000
 BOOTSTRAP_SEED   = 123   # different from TEST_SEED so bootstrap resampling noise isn't correlated with the main test's own null draw
+
+###### Relatedness-by-degree parameters (notebooks/01_relatedness.ipynb's
+#  degree-by-degree decay curve, alongside - not replacing - the
+#  sisters/cousins bar chart above). Generalizes this notebook's own
+#  sister (degree 1) / cousin (degree 2) test to arbitrary generational
+#  distance via shared.lineage_tree.find_relative_pairs, the exact same
+#  generalization analyses/06_basic_shape_features's own
+#  notebooks/02_relatedness_by_degree.ipynb already made for basic shape
+#  features instead of CAJAL distances - see that analysis's own
+#  config.py for the precedent these two constants follow.
+#
+#  Sisters (1) through third cousins (4), same upper bound as analysis
+#  06 - but here that depth is far less likely to be reached: each
+#  group's own CAJAL-sampled window spans only ~5 frames
+#  (BEFORE_DRUG_END_FRAME/AFTER_DRUG_END_FRAME above), not analysis 06's
+#  entire available timecourse, and a degree-3/4 relationship needs
+#  several sequential divisions within that window on BOTH branches. A
+#  group with too few surviving pairs at a given degree is skipped
+#  there (MIN_PAIRS_PER_DEGREE below), not forced - so leaving the upper
+#  bound at 4 costs nothing beyond a probably-empty degree 3/4 for some
+#  or all of the three groups, which is itself a real, honest finding
+#  about this dataset's generational depth, not a bug to work around.
+DEGREES = [1, 2, 3, 4]
+
+#  Same purpose, and the same value, as analysis 06's own
+#  MIN_PAIRS_PER_DEGREE (see that analysis's config.py for the full
+#  argument: bootstrap_fold_change resamples at the whole-lineage-TREE
+#  level, so a handful of surviving pairs can mean just one or two
+#  independent trees behind the entire bootstrap CI - too few to trust).
+#  Kept at the SAME 20, not lowered to match this analysis's smaller,
+#  deliberately-sampled population (SAMPLE_SIZE_PER_FRAME = 1500 per
+#  frame, over a ~5-frame window, vs. analysis 06's full, unsampled
+#  population over its entire timecourse): the reliability argument
+#  behind this floor is about how many INDEPENDENT TREES a degree's
+#  surviving pairs are drawn from, not about how large the population
+#  feeding into that degree happens to be, so a smaller population isn't
+#  itself a reason to accept a less reliable CI. Degrees 1 and 2 already
+#  clear this comfortably here (the existing sister/cousin bar chart
+#  above has never needed to skip either one); degree 3/4 are the ones
+#  most likely to fall short, in which case they're plotted as a gap
+#  (see shared.pair_similarity.plot_fold_change_by_degree) rather than
+#  reported from too few trees.
+MIN_PAIRS_PER_DEGREE = 20
+
+#  No MAX_PAIRS_PER_COMBINATION-style cap here (c.f. analysis 06's own
+#  config.py): that cap exists there because a full-timecourse,
+#  full-population run can surface tens of thousands of canonical pairs
+#  at degree=1 alone, and bootstrap_fold_change redraws a null for ALL
+#  of them on every one of N_BOOTSTRAP resamples. This analysis's own
+#  population is deliberately far smaller at every step that matters
+#  for a pair to survive: at most SAMPLE_SIZE_PER_FRAME=1500 CAJAL-
+#  embedded cells per frame, over only ~5 frames per group (~7500 cells
+#  per group at most, not analysis 06's hundreds of thousands across its
+#  full timecourse), and a true pair only survives as a CANONICAL pair
+#  at all if BOTH sides independently landed in that lineage-unaware
+#  subsample (select_cells.py) - which shrinks the realized pair count
+#  quadratically in the sampling fraction, on top of the population
+#  itself already being much smaller. The sister/cousin counts this
+#  notebook already prints (before this change) are the empirical check
+#  on this reasoning every real run performs for free: if a future run
+#  of this analysis (e.g. a much larger SAMPLE_SIZE_PER_FRAME, or a
+#  wider frame window) ever prints a degree=1 count in the thousands,
+#  that's the signal to add a cap here the same way analysis 06 did, not
+#  something to guess at in advance.
+
