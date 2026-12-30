@@ -11,7 +11,7 @@ matplotlib.use('Agg')
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 from shared.pair_similarity import (
     pair_distance_permutation_test, bootstrap_cluster_effect_size, bootstrap_fold_change,
-    plot_pair_similarity_test, plot_fold_change_bars,
+    plot_pair_similarity_test, plot_fold_change_bars, plot_fold_change_by_degree,
 )
 
 
@@ -474,6 +474,74 @@ def test_plot_pair_similarity_test_rejects_too_many_labels():
     raise AssertionError("expected plot_pair_similarity_test to raise with too many labels")
 
 
+def test_plot_fold_change_by_degree_runs_with_multiple_series_and_missing_degrees():
+    rng = np.random.default_rng(0)
+    fig = plot_fold_change_by_degree({
+        'area':         {1: rng.normal(2.5, 0.1, 300), 2: rng.normal(1.8, 0.1, 300), 3: rng.normal(1.1, 0.1, 300)},
+        'eccentricity': {1: rng.normal(2.0, 0.1, 300), 2: None,                        3: rng.normal(1.0, 0.1, 300)},
+        'solidity':     {1: rng.normal(1.5, 0.1, 300)},
+    }, title='test')
+    assert fig is not None
+    print("PASS: plot_fold_change_by_degree runs without error with multiple series, some with missing/None degrees")
+
+
+def test_plot_fold_change_by_degree_breaks_the_line_at_a_missing_degree():
+    # regression test: a series missing a middle degree must NOT be
+    # bridged by a straight line connecting its neighboring degrees -
+    # the standard matplotlib way to show this is a NaN y-value at that
+    # degree's own x position, which breaks the line's own Line2D data
+    # rather than just omitting that x position from a sparser per-series
+    # x array (which would instead draw a chord straight across the gap)
+    rng = np.random.default_rng(0)
+    fig = plot_fold_change_by_degree({
+        'area': {1: rng.normal(2.0, 0.1, 200), 2: None, 3: rng.normal(1.0, 0.1, 200)},
+    })
+    ax = fig.axes[0]
+
+    from matplotlib.container import ErrorbarContainer
+    containers = [c for c in ax.containers if isinstance(c, ErrorbarContainer)]
+    assert len(containers) == 1
+    line = containers[0].lines[0]
+    ydata = np.asarray(line.get_ydata(), dtype=float)
+
+    # x positions are sorted degrees [1, 2, 3] - degree 2 (index 1) is the
+    # missing one and must be NaN, not interpolated/bridged
+    assert np.isnan(ydata[1]), "the missing degree (2) must be NaN in the plotted line's own y-data, not bridged"
+    assert not np.isnan(ydata[0]) and not np.isnan(ydata[2]), "the present degrees (1 and 3) must still be plotted"
+    print("PASS: plot_fold_change_by_degree breaks its line at a missing degree instead of bridging across it")
+
+
+def test_plot_fold_change_by_degree_draws_a_legend():
+    # the one deliberate exception to plot_fold_change_bars/plot_pair_similarity_test's
+    # own no-legend convention - here every series shares the same x
+    # positions (the degrees), so there's no tick label left to carry a
+    # per-series name the way those two functions do instead
+    rng = np.random.default_rng(0)
+    fig = plot_fold_change_by_degree({
+        'naive':   {1: rng.normal(2.0, 0.1, 200), 2: rng.normal(1.5, 0.1, 200)},
+        'vem_1uM': {1: rng.normal(1.8, 0.1, 200), 2: rng.normal(1.2, 0.1, 200)},
+    })
+    ax = fig.axes[0]
+
+    legend = ax.get_legend()
+    assert legend is not None, "plot_fold_change_by_degree must draw a legend (unlike the bar/violin plots above)"
+    legend_labels = {t.get_text() for t in legend.get_texts()}
+    assert legend_labels == {'naive', 'vem_1uM'}
+    print("PASS: plot_fold_change_by_degree draws a legend naming each series")
+
+
+def test_plot_fold_change_by_degree_rejects_too_many_series():
+    rng = np.random.default_rng(0)
+    series = {f'feature{i}': {1: rng.normal(2, 0.1, 100)} for i in range(6)}
+    try:
+        plot_fold_change_by_degree(series)
+    except AssertionError as e:
+        assert 'colors' in str(e)
+        print("PASS: plot_fold_change_by_degree rejects more series than it has colors for")
+        return
+    raise AssertionError("expected plot_fold_change_by_degree to raise with too many series")
+
+
 if __name__ == '__main__':
     test_real_pairs_much_closer_than_pool_give_a_small_p_value()
     test_real_pairs_much_farther_than_pool_give_a_large_p_value()
@@ -493,4 +561,8 @@ if __name__ == '__main__':
     test_plot_pair_similarity_test_rejects_too_many_labels()
     test_plot_fold_change_bars_runs_and_draws_reference_bars_at_one()
     test_plot_fold_change_bars_rejects_too_many_groups()
+    test_plot_fold_change_by_degree_runs_with_multiple_series_and_missing_degrees()
+    test_plot_fold_change_by_degree_breaks_the_line_at_a_missing_degree()
+    test_plot_fold_change_by_degree_draws_a_legend()
+    test_plot_fold_change_by_degree_rejects_too_many_series()
     print("\nAll tests passed.")

@@ -465,3 +465,90 @@ def plot_fold_change_bars(groups: dict[str, dict[str, np.ndarray | None]],
         fig.subplots_adjust(bottom=fig.subplotpars.bottom + extra)
 
     return fig
+
+
+def plot_fold_change_by_degree(series: dict[str, dict[int, np.ndarray | None]],
+                                xlabel: str = 'generations of relatedness (1 = sisters, 2 = cousins, ...)',
+                                ylabel: str = 'morphology similarity\n(fold over random cells)',
+                                title: str = None) -> plt.Figure:
+    '''
+    Line chart of fold change vs. generational distance - one line per
+    named series (e.g. one line per basic shape feature, or one line per
+    condition for a single fixed feature - this function doesn't care
+    which; it just plots whatever bootstrap_fold_change distributions it
+    was given per series per degree), showing how quickly relatedness-
+    driven morphological similarity decays as the shared ancestor gets
+    further back (degree 1 = sisters, 2 = cousins, 3 = second cousins,
+    ...). The natural complement to plot_fold_change_bars' own grouped-
+    bar view of the SAME bootstrap_fold_change numbers: that view puts
+    each relationship in its own bar group, this one lays every degree
+    out along a single continuous x-axis instead, which is what makes a
+    decreasing trend visible as a trend rather than as several
+    side-by-side bar heights you have to compare by eye.
+
+    A missing degree for some series (bootstrap_fold_change was never
+    run there - too few surviving pairs at that degree, see that
+    function's own docstring) has a None value and must be SKIPPED
+    entirely, not bridged by a straight line spanning the gap. Both are
+    handled the standard matplotlib way: np.nan is plugged into that
+    series' own y-values at the missing degree's x position (rather
+    than just leaving that x position out of the series' own x array) -
+    matplotlib naturally breaks a line at a NaN y-value instead of
+    drawing a chord across it, whereas a sparser per-series x array
+    would silently connect e.g. degree 1 straight to degree 4 if 2 and 3
+    were missing, implying data that was never actually collected.
+
+    Unlike plot_fold_change_bars/plot_pair_similarity_test, this DOES
+    draw a legend - a deliberate deviation from their own no-legend
+    convention, not an oversight: those two avoid a legend by putting
+    each distribution's own label on its own x-tick, which only works
+    because each distribution gets its own x position. Here every series
+    shares the SAME x positions (the degrees), so there is no tick label
+    left free to carry a per-series name instead - a legend is the only
+    way left to tell the lines apart.
+
+    Inputs:
+        series: {series_label: {degree: bootstrap_fold_change(...) array,
+                or None if that degree has too few pairs to plot}}, e.g.
+                {'area':         {1: array([...]), 2: None, 3: array([...])},
+                 'eccentricity': {1: array([...]), 2: array([...])}}
+        xlabel: x-axis label
+        ylabel: y-axis label
+        title:  plot title, or None for no title
+    Outputs:
+        fig: caller saves/closes this
+    '''
+    base_colors = ['tab:grey', 'tab:blue', 'tab:orange', 'tab:green', 'tab:purple']
+    assert len(series) <= len(base_colors), f"plot_fold_change_by_degree only has {len(base_colors)} colors defined"
+
+    all_degrees = sorted({degree for degree_dict in series.values() for degree in degree_dict})
+
+    fig, ax = plt.subplots(figsize=(1.2 * len(all_degrees) + 3, 5))
+
+    for color, (series_label, degree_dict) in zip(base_colors, series.items()):
+        medians = np.full(len(all_degrees), np.nan)
+        lo_err  = np.full(len(all_degrees), np.nan)
+        hi_err  = np.full(len(all_degrees), np.nan)
+        for i, degree in enumerate(all_degrees):
+            bootstrap = degree_dict.get(degree)
+            if bootstrap is None:
+                continue
+            median = np.median(bootstrap)
+            lo, hi = np.percentile(bootstrap, [2.5, 97.5])
+            medians[i] = median
+            lo_err[i]  = median - lo
+            hi_err[i]  = hi - median
+
+        ax.errorbar(all_degrees, medians, yerr=[lo_err, hi_err], marker='o', capsize=4,
+                    color=color, label=series_label)
+
+    ax.axhline(1.0, color='black', linestyle='--', linewidth=1)
+    ax.set_xticks(all_degrees)
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel(ylabel)
+    if title is not None:
+        ax.set_title(title)
+    ax.legend()
+
+    fig.tight_layout()
+    return fig
