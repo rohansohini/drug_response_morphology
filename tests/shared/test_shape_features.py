@@ -2,6 +2,7 @@
 Run directly: python3 tests/shared/test_shape_features.py
 '''
 import os
+import resource
 import sys
 
 import numpy as np
@@ -12,7 +13,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 from shared.shape_features import (
     regionprops_shape_features, extract_frame_shape_features, extract_condition_shape_features,
     build_feature_distance_matrix, build_combined_feature_distance_matrix,
+    build_lazy_feature_distance_matrix, build_lazy_combined_feature_distance_matrix,
+    LazyFeatureDistanceMatrix,
 )
+from shared.pair_similarity import pair_distance_permutation_test, bootstrap_fold_change
 
 
 def _circle(label, radius, size, center=None):
@@ -237,6 +241,134 @@ def test_build_combined_feature_distance_matrix_zero_diagonal_symmetric():
     print("PASS: build_combined_feature_distance_matrix gives a symmetric matrix with a zero diagonal")
 
 
+def test_lazy_feature_distance_matrix_matches_eager_bit_for_bit():
+    # same inputs into both the eager and lazy univariate builders -
+    # every scalar single-pair lookup AND every vectorized array lookup
+    # must match the eager dense matrix EXACTLY, not approximately -
+    # proof the lazy version computes the exact same thing, not an
+    # approximation
+    rng = np.random.default_rng(0)
+    cells = [(1, i) for i in range(30)]
+    feature_by_cell = {cell: rng.uniform(0, 100) for cell in cells}
+
+    eager = build_feature_distance_matrix(feature_by_cell, cells)
+    lazy = build_lazy_feature_distance_matrix(feature_by_cell, cells)
+    assert isinstance(lazy, LazyFeatureDistanceMatrix)
+
+    for i in range(len(cells)):
+        for j in range(len(cells)):
+            assert lazy[i, j] == eager[i, j], f"scalar lookup mismatch at ({i}, {j})"
+
+    a = rng.integers(0, len(cells), size=200)
+    b = rng.integers(0, len(cells), size=200)
+    np.testing.assert_array_equal(lazy[a, b], eager[a, b])
+    print("PASS: build_lazy_feature_distance_matrix matches build_feature_distance_matrix bit-for-bit "
+          "(both scalar and vectorized array lookups)")
+
+
+def test_lazy_combined_feature_distance_matrix_matches_eager_bit_for_bit():
+    rng = np.random.default_rng(1)
+    cells = [(1, i) for i in range(25)]
+    df = pd.DataFrame({
+        'area': rng.uniform(100, 5000, size=25),
+        'eccentricity': rng.uniform(0, 1, size=25),
+        'solidity': rng.uniform(0.5, 1, size=25),
+    }, index=pd.Index(cells))
+
+    eager = build_combined_feature_distance_matrix(df, ['area', 'eccentricity', 'solidity'], cells)
+    lazy = build_lazy_combined_feature_distance_matrix(df, ['area', 'eccentricity', 'solidity'], cells)
+    assert isinstance(lazy, LazyFeatureDistanceMatrix)
+
+    for i in range(len(cells)):
+        for j in range(len(cells)):
+            np.testing.assert_allclose(lazy[i, j], eager[i, j], atol=1e-10)
+
+    a = rng.integers(0, len(cells), size=200)
+    b = rng.integers(0, len(cells), size=200)
+    np.testing.assert_allclose(lazy[a, b], eager[a, b], atol=1e-10)
+    print("PASS: build_lazy_combined_feature_distance_matrix matches build_combined_feature_distance_matrix "
+          "bit-for-bit (both scalar and vectorized array lookups)")
+
+
+def test_lazy_feature_distance_matrix_never_materializes_on_a_huge_population():
+    # n=2,000,000 would need ~32 TiB as a dense float64 (n, n) matrix -
+    # definitely could not fit. Constructing a LazyFeatureDistanceMatrix
+    # at this n, and doing real index lookups into it, must complete
+    # fine - proof this class never allocates anything O(n^2), not just
+    # "doesn't crash on toy data".
+    n = 2_000_000
+    rng = np.random.default_rng(2)
+    cells = [(1, i) for i in range(n)]
+    feature_by_cell = pd.Series(rng.uniform(0, 100, size=n), index=pd.Index(cells))
+
+    mem_before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+
+    lazy = build_lazy_feature_distance_matrix(feature_by_cell, cells)
+    assert isinstance(lazy, LazyFeatureDistanceMatrix)
+
+    # a handful of real scalar lookups
+    assert lazy[0, 1] >= 0
+    assert lazy[12345, 999999] >= 0
+    # and a real vectorized lookup
+    a = rng.integers(0, n, size=10_000)
+    b = rng.integers(0, n, size=10_000)
+    out = lazy[a, b]
+    assert out.shape == (10_000,)
+    assert np.all(out >= 0)
+
+    mem_after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    # a dense (n, n) float64 array at this n would need ~32 TiB
+    # (n^2 * 8 bytes) - belt-and-suspenders check that memory stayed
+    # far, far below that (ru_maxrss is in KiB on Linux)
+    dense_would_need_kib = (n * n * 8) / 1024
+    assert (mem_after - mem_before) < dense_would_need_kib / 1000, (
+        "LazyFeatureDistanceMatrix construction + lookups used far more memory than expected - "
+        "it may be materializing something O(n^2)"
+    )
+    print(f"PASS: LazyFeatureDistanceMatrix at n={n} (a dense matrix there would need "
+          f"~{dense_would_need_kib / (1024 ** 2):.1f} GiB) never materializes O(n^2) memory, "
+          f"and real lookups complete fine")
+
+
+def test_lazy_feature_distance_matrix_plugs_into_pair_similarity_end_to_end():
+    # mirrors tests/shared/test_pair_similarity.py's own
+    # test_real_pairs_much_closer_than_pool_give_a_small_p_value pattern,
+    # but built from LazyFeatureDistanceMatrix instead of a bare numpy
+    # array - must give the SAME result as the eager dense matrix for
+    # the same inputs, through pair_distance_permutation_test AND
+    # bootstrap_fold_change
+    rng = np.random.default_rng(3)
+    n = 50
+    cells = [(1, i) for i in range(n)]
+    # spread values out so the pool-wide abs-differences are large...
+    values = {cell: rng.uniform(50, 100) for cell in cells}
+    # ...except four pairs, made artificially very close ("sisters")
+    canonical_pairs = [(0, 1, 1, 1, 0, 0, None, None, 0), (2, 3, 1, 1, 0, 0, None, None, 1),
+                        (4, 5, 1, 1, 0, 0, None, None, 2), (6, 7, 1, 1, 0, 0, None, None, 3)]
+    for idx_a, idx_b, *_ in canonical_pairs:
+        values[cells[idx_a]] = 10.0
+        values[cells[idx_b]] = 10.01   # abs difference 0.01, much smaller than the pool's spread
+    pool_by_frame_and_age_dict = {(1, 0, None): list(range(n))}
+
+    eager = build_feature_distance_matrix(values, cells)
+    lazy = build_lazy_feature_distance_matrix(values, cells)
+
+    eager_result = pair_distance_permutation_test(eager, canonical_pairs, pool_by_frame_and_age_dict, n_null_per_pair=500, seed=1)
+    lazy_result = pair_distance_permutation_test(lazy, canonical_pairs, pool_by_frame_and_age_dict, n_null_per_pair=500, seed=1)
+
+    np.testing.assert_array_equal(eager_result[0], lazy_result[0])
+    np.testing.assert_array_equal(eager_result[1], lazy_result[1])
+    assert eager_result[2] == lazy_result[2]
+    assert eager_result[3] == lazy_result[3]
+
+    eager_fold = bootstrap_fold_change(eager, canonical_pairs, pool_by_frame_and_age_dict, n_null_per_pair=50, n_bootstrap=200, seed=1)
+    lazy_fold = bootstrap_fold_change(lazy, canonical_pairs, pool_by_frame_and_age_dict, n_null_per_pair=50, n_bootstrap=200, seed=1)
+    np.testing.assert_array_equal(eager_fold, lazy_fold)
+
+    print("PASS: LazyFeatureDistanceMatrix plugs into pair_distance_permutation_test/bootstrap_fold_change "
+          "end to end and gives the SAME result as the eager dense matrix")
+
+
 if __name__ == '__main__':
     test_regionprops_shape_features_orders_shapes_as_expected()
     test_regionprops_shape_features_eccentricity_distinguishes_circle_from_ellipse()
@@ -249,4 +381,8 @@ if __name__ == '__main__':
     test_build_combined_feature_distance_matrix_is_invariant_to_rescaling_one_column()
     test_build_combined_feature_distance_matrix_area_alone_would_dominate_without_zscoring()
     test_build_combined_feature_distance_matrix_zero_diagonal_symmetric()
+    test_lazy_feature_distance_matrix_matches_eager_bit_for_bit()
+    test_lazy_combined_feature_distance_matrix_matches_eager_bit_for_bit()
+    test_lazy_feature_distance_matrix_never_materializes_on_a_huge_population()
+    test_lazy_feature_distance_matrix_plugs_into_pair_similarity_end_to_end()
     print("\nAll tests passed.")

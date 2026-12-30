@@ -187,6 +187,104 @@ def extract_condition_shape_features(drug: str, condition: str, combined_masks_d
     return pd.concat(parts, ignore_index=True)
 
 
+def _zscore_feature_values(values: np.ndarray, feature_columns: list[str]) -> np.ndarray:
+    '''
+    z-score each column of a 2D (n, k) array of raw feature values -
+    mean-subtracted, std-divided, computed across exactly the n rows
+    given (never some external reference population). Factored out of
+    build_combined_feature_distance_matrix so its lazy counterpart
+    (build_lazy_combined_feature_distance_matrix) applies EXACTLY the
+    same scaling rather than maintaining its own separately-drifting
+    copy of the same few lines.
+
+    Inputs:
+        values:          (n, k) raw feature values, one row per cell,
+                         one column per feature
+        feature_columns: the k feature names `values`' columns came
+                         from, in order - used only to name the
+                         offending column(s) in the zero-variance
+                         assertion below
+    Outputs:
+        z: (n, k) z-scored values
+    '''
+    std = values.std(axis=0)
+    assert np.all(std > 0), (
+        f"at least one of {feature_columns} has zero variance across these {len(values)} cells - "
+        f"z-scoring it would divide by zero"
+    )
+    return (values - values.mean(axis=0)) / std
+
+
+class LazyFeatureDistanceMatrix:
+    '''
+    A drop-in, on-demand replacement for build_feature_distance_matrix's/
+    build_combined_feature_distance_matrix's own eager (n, n) numpy
+    array - built from the SAME per-cell feature values (one scalar
+    feature's values, for the univariate abs-difference case, or several
+    features' z-scored values, for the combined-Euclidean case), but
+    NEVER materializes anything of size O(n^2): __getitem__ computes
+    only the specific entries asked for, each time they're asked for.
+
+    Exists because shared/pair_similarity.py's own distance-matrix
+    consumers (pair_distance_permutation_test, bootstrap_fold_change,
+    bootstrap_cluster_effect_size, and the shared _draw_matched_null/
+    _bootstrap_resampled_distances helpers behind them) only ever touch
+    their dist_matrix argument via two indexing patterns - a scalar
+    lookup `dist_matrix[idx_a, idx_b]` (once per canonical pair) and a
+    vectorized fancy-index lookup `dist_matrix[a, b]` with a/b equal-
+    length numpy int arrays (for the null draws) - never `.shape`,
+    `.copy()`, or anything else ndarray-specific. Implementing just
+    those two `__getitem__` shapes is therefore a fully compatible
+    substitute for a dense array there, with no changes needed to
+    shared/pair_similarity.py itself.
+
+    This matters once a population is too large for build_feature_
+    distance_matrix's own dense (n, n) float64 array to fit in memory at
+    all (e.g. a full, unsampled timecourse - see
+    analyses/06_basic_shape_features/config.py's own comment on why that
+    analysis affords skipping CAJAL's sampling budget, and
+    notebooks/02_relatedness_by_degree.ipynb, which hit exactly this:
+    a real run's 437,338 cells would need a 1.39 TiB dense matrix).
+    regionprops feature EXTRACTION is linear in cell count (cheap), but
+    a MATERIALIZED all-pairs distance matrix built from those features
+    is still quadratic in memory regardless of how cheap each entry is
+    to compute - this class keeps the cheap part cheap without ever
+    paying the quadratic memory cost, by computing each requested entry
+    independently instead of the full n x n cross product.
+    '''
+
+    def __init__(self, values: np.ndarray):
+        '''
+        Inputs:
+            values: (n,) raw scalar feature values in `cell_order`'s own
+                    order (univariate abs-difference case), or (n, k)
+                    z-scored feature values in the same row order
+                    (combined-Euclidean case) - see
+                    build_lazy_feature_distance_matrix/
+                    build_lazy_combined_feature_distance_matrix, which
+                    build this array the same way their eager
+                    counterparts do, and are the intended way to
+                    construct this class
+        '''
+        self._values = values
+
+    def __getitem__(self, key):
+        '''
+        key = (a, b), each either a plain Python int (returns a scalar)
+        or a numpy int array (returns an array of the same shape,
+        element-wise over (a[i], b[i]) pairs) - matching exactly how a
+        dense (n, n) numpy array would be indexed by
+        shared/pair_similarity.py's own two call shapes, but evaluated
+        only for the specific pairs given, never the full n x n
+        cross product.
+        '''
+        a, b = key
+        if self._values.ndim == 1:
+            return np.abs(self._values[a] - self._values[b])
+        diff = self._values[a] - self._values[b]
+        return np.sqrt((diff ** 2).sum(axis=-1))
+
+
 def build_feature_distance_matrix(feature_by_cell: dict[tuple[int, int], float] | pd.Series,
                                    cell_order: list[tuple[int, int]]) -> np.ndarray:
     '''
@@ -203,7 +301,11 @@ def build_feature_distance_matrix(feature_by_cell: dict[tuple[int, int], float] 
 
     Vectorized via numpy broadcasting rather than a double Python loop -
     this needs to stay cheap for n up into the thousands (this repo's
-    usual per-condition sample size).
+    usual per-condition sample size). For a population too large for a
+    dense (n, n) array to fit in memory at all, see
+    build_lazy_feature_distance_matrix below instead - same inputs, same
+    [idx_a, idx_b]/[a, b] indexing contract, but never materializes the
+    full matrix.
 
     Inputs:
         feature_by_cell: {(frame, pixel_id): value}, or a pd.Series
@@ -221,6 +323,35 @@ def build_feature_distance_matrix(feature_by_cell: dict[tuple[int, int], float] 
     '''
     values = np.array([feature_by_cell[cell] for cell in cell_order], dtype=float)
     return np.abs(values[:, None] - values[None, :])
+
+
+def build_lazy_feature_distance_matrix(feature_by_cell: dict[tuple[int, int], float] | pd.Series,
+                                        cell_order: list[tuple[int, int]]) -> 'LazyFeatureDistanceMatrix':
+    '''
+    LazyFeatureDistanceMatrix counterpart to build_feature_distance_matrix
+    above - same inputs, same per-cell values, same abs-difference
+    "distance", but never allocates an (n, n) array: entries are
+    computed on demand by the returned object's own __getitem__.
+
+    Use this instead of build_feature_distance_matrix whenever n is too
+    large for a dense float64 (n, n) array to fit in memory (e.g.
+    analyses/06_basic_shape_features's full-timecourse naive/vem_1uM
+    runs - see notebooks/02_relatedness_by_degree.ipynb) - every
+    existing distance-matrix consumer in shared/pair_similarity.py works
+    unchanged either way, since none of them do anything beyond the
+    [idx_a, idx_b]/[a, b] indexing both this and the eager builder
+    support identically.
+
+    Inputs:
+        feature_by_cell: see build_feature_distance_matrix
+        cell_order:      see build_feature_distance_matrix
+    Outputs:
+        dist_matrix: a LazyFeatureDistanceMatrix of "shape"
+                     (len(cell_order), len(cell_order)), symmetric, zero
+                     diagonal - but never materialized as such
+    '''
+    values = np.array([feature_by_cell[cell] for cell in cell_order], dtype=float)
+    return LazyFeatureDistanceMatrix(values)
 
 
 def build_combined_feature_distance_matrix(feature_df: pd.DataFrame, feature_columns: list[str],
@@ -243,6 +374,14 @@ def build_combined_feature_distance_matrix(feature_df: pd.DataFrame, feature_col
     whether eccentricity or solidity actually carry more of the real
     fate-predictive signal.
 
+    Still the right choice for a small-to-moderate population that needs
+    a real, materialized all-pairs matrix (e.g. for
+    shared.morphology_predicts_fate.nearest_neighbor_indices's true
+    all-pairs k-NN, as notebooks/01_morphology_predicts_fate.ipynb -
+    frame-1 only, a much smaller population - uses it for). For a
+    population too large to materialize densely, see
+    build_lazy_combined_feature_distance_matrix below instead.
+
     Inputs:
         feature_df:      a DataFrame indexed by (frame, pixel_id) - e.g.
                          extract_condition_shape_features(...) restricted
@@ -261,13 +400,32 @@ def build_combined_feature_distance_matrix(feature_df: pd.DataFrame, feature_col
                      diagonal
     '''
     values = feature_df.loc[cell_order, feature_columns].to_numpy(dtype=float)
-
-    std = values.std(axis=0)
-    assert np.all(std > 0), (
-        f"at least one of {feature_columns} has zero variance across these {len(cell_order)} cells - "
-        f"z-scoring it would divide by zero"
-    )
-    z = (values - values.mean(axis=0)) / std
+    z = _zscore_feature_values(values, feature_columns)
 
     diff = z[:, None, :] - z[None, :, :]
     return np.sqrt((diff ** 2).sum(axis=-1))
+
+
+def build_lazy_combined_feature_distance_matrix(feature_df: pd.DataFrame, feature_columns: list[str],
+                                                 cell_order: list[tuple[int, int]]) -> 'LazyFeatureDistanceMatrix':
+    '''
+    LazyFeatureDistanceMatrix counterpart to
+    build_combined_feature_distance_matrix above - same inputs, same
+    z-scoring (via the exact same _zscore_feature_values helper, so the
+    two builders can never silently drift apart from each other), same
+    z-scored Euclidean "distance", but never allocates an (n, n) array:
+    entries are computed on demand by the returned object's own
+    __getitem__.
+
+    Inputs:
+        feature_df:      see build_combined_feature_distance_matrix
+        feature_columns: see build_combined_feature_distance_matrix
+        cell_order:      see build_combined_feature_distance_matrix
+    Outputs:
+        dist_matrix: a LazyFeatureDistanceMatrix of "shape"
+                     (len(cell_order), len(cell_order)), symmetric, zero
+                     diagonal - but never materialized as such
+    '''
+    values = feature_df.loc[cell_order, feature_columns].to_numpy(dtype=float)
+    z = _zscore_feature_values(values, feature_columns)
+    return LazyFeatureDistanceMatrix(z)

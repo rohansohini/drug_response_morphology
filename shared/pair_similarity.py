@@ -3,9 +3,15 @@ import matplotlib.pyplot as plt
 from scipy.stats import mannwhitneyu
 
 
-def _draw_matched_null(dist_matrix: np.ndarray, canonical_pairs, pool_by_frame_and_age_dict: dict,
+def _draw_matched_null(dist_matrix, canonical_pairs, pool_by_frame_and_age_dict: dict,
                         n_null_per_pair: int, rng: np.random.Generator) -> np.ndarray:
     '''
+    `dist_matrix` can be a dense (n, n) numpy array OR any object
+    supporting the same `matrix[a, b]` equal-length-int-array indexing
+    (e.g. shared.shape_features.LazyFeatureDistanceMatrix) - see
+    pair_distance_permutation_test's own docstring for the full
+    contract. This function only ever indexes it that one way, below.
+
     For each canonical pair's own (frame_a, age_a, group_a) and
     (frame_b, age_b, group_b) - group being, e.g., each side's own
     m_label fate class, if shared.lineage_tree.canonical_index_pairs was
@@ -70,7 +76,7 @@ def _draw_matched_null(dist_matrix: np.ndarray, canonical_pairs, pool_by_frame_a
     return np.concatenate(null_distances_parts) if null_distances_parts else np.array([])
 
 
-def pair_distance_permutation_test(dist_matrix: np.ndarray, canonical_pairs: list[tuple[int, int, int, int, int, int, int]],
+def pair_distance_permutation_test(dist_matrix, canonical_pairs: list[tuple[int, int, int, int, int, int, int]],
                                     pool_by_frame_and_age_dict: dict, n_null_per_pair: int = 100,
                                     seed: int = 42) -> tuple[np.ndarray, np.ndarray, float, float]:
     '''
@@ -124,10 +130,22 @@ def pair_distance_permutation_test(dist_matrix: np.ndarray, canonical_pairs: lis
     a p-value isn't (see plot_pair_similarity_test).
 
     Inputs:
-        dist_matrix:                (n, n) morphological distance matrix
-                                    (e.g. CAJAL GW distances) - NOT a
-                                    UMAP/PHATE projection, which distorts
-                                    distances
+        dist_matrix:                anything supporting `matrix[idx_a, idx_b]`
+                                    (scalar int pair) and `matrix[a, b]`
+                                    (equal-length int array pair)
+                                    indexing with "shape" (n, n) - either
+                                    a dense (n, n) numpy array of
+                                    morphological distances (e.g. CAJAL
+                                    GW distances, loaded via
+                                    shared.cajal.embed.load_distance_matrix)
+                                    or a
+                                    shared.shape_features.LazyFeatureDistanceMatrix
+                                    (scalar-feature distances, computed
+                                    on demand rather than precomputed -
+                                    for populations too large to
+                                    materialize an (n, n) array densely)
+                                    - NOT a UMAP/PHATE projection, which
+                                    distorts distances
         canonical_pairs:            [(idx_a, idx_b, frame_a, frame_b,
                                     age_a, age_b, group_a, group_b,
                                     lin_id), ...] from
@@ -178,7 +196,7 @@ def pair_distance_permutation_test(dist_matrix: np.ndarray, canonical_pairs: lis
     return observed_distances, null_distances, p_value, effect_size
 
 
-def _bootstrap_resampled_distances(dist_matrix: np.ndarray, canonical_pairs: list[tuple[int, int, int, int, int, int, int]],
+def _bootstrap_resampled_distances(dist_matrix, canonical_pairs: list[tuple[int, int, int, int, int, int, int]],
                                     pool_by_frame_and_age_dict: dict, n_null_per_pair: int, n_bootstrap: int, seed: int):
     '''
     Yields (observed_distances, null_distances) for each of n_bootstrap
@@ -200,6 +218,8 @@ def _bootstrap_resampled_distances(dist_matrix: np.ndarray, canonical_pairs: lis
 
     Inputs:
         dist_matrix, pool_by_frame_and_age_dict, n_null_per_pair: see pair_distance_permutation_test
+                         (dist_matrix: dense (n, n) array or
+                         shared.shape_features.LazyFeatureDistanceMatrix)
         canonical_pairs: from shared.lineage_tree.canonical_index_pairs -
                          must carry each pair's own lin_id (its last element)
         n_bootstrap:     number of bootstrap resamples
@@ -231,7 +251,7 @@ def _bootstrap_resampled_distances(dist_matrix: np.ndarray, canonical_pairs: lis
         yield observed_distances, null_distances
 
 
-def bootstrap_cluster_effect_size(dist_matrix: np.ndarray, canonical_pairs: list[tuple[int, int, int, int, int, int, int]],
+def bootstrap_cluster_effect_size(dist_matrix, canonical_pairs: list[tuple[int, int, int, int, int, int, int]],
                                    pool_by_frame_and_age_dict: dict, n_null_per_pair: int = 100,
                                    n_bootstrap: int = 2000, seed: int = 42) -> np.ndarray:
     '''
@@ -246,6 +266,8 @@ def bootstrap_cluster_effect_size(dist_matrix: np.ndarray, canonical_pairs: list
 
     Inputs:
         dist_matrix, pool_by_frame_and_age_dict, n_null_per_pair, n_bootstrap, seed: see _bootstrap_resampled_distances
+                         (dist_matrix: dense (n, n) array or
+                         shared.shape_features.LazyFeatureDistanceMatrix)
         canonical_pairs: see _bootstrap_resampled_distances
     Outputs:
         effect_sizes: (<= n_bootstrap,) one rank-biserial effect size per resampled set of trees
@@ -260,7 +282,7 @@ def bootstrap_cluster_effect_size(dist_matrix: np.ndarray, canonical_pairs: list
     return np.array(effect_sizes)
 
 
-def bootstrap_fold_change(dist_matrix: np.ndarray, canonical_pairs: list[tuple[int, int, int, int, int, int, int]],
+def bootstrap_fold_change(dist_matrix, canonical_pairs: list[tuple[int, int, int, int, int, int, int]],
                            pool_by_frame_and_age_dict: dict, n_null_per_pair: int = 100,
                            n_bootstrap: int = 2000, seed: int = 42) -> np.ndarray:
     '''
@@ -285,6 +307,8 @@ def bootstrap_fold_change(dist_matrix: np.ndarray, canonical_pairs: list[tuple[i
 
     Inputs:
         dist_matrix, pool_by_frame_and_age_dict, n_null_per_pair, n_bootstrap, seed: see _bootstrap_resampled_distances
+                         (dist_matrix: dense (n, n) array or
+                         shared.shape_features.LazyFeatureDistanceMatrix)
         canonical_pairs: see _bootstrap_resampled_distances
     Outputs:
         fold_changes: (<= n_bootstrap,) one fold-change value per resampled set of trees
