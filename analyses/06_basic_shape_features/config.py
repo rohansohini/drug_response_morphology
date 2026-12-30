@@ -194,6 +194,43 @@ TEST_SEED       = 42
 N_BOOTSTRAP    = 500
 BOOTSTRAP_SEED = 123   # different from TEST_SEED so bootstrap resampling noise isn't correlated with the main test's own null draw
 
+#  Caps how many of a (condition, feature, degree) combination's own
+#  REAL canonical pairs actually get fed into pair_distance_permutation_test/
+#  bootstrap_fold_change (shared_logic.build_degree_result) - feature
+#  EXTRACTION stays full-population regardless (config.py's own comment
+#  on CONDITIONS above), this only bounds the STATISTICAL TEST's own
+#  cost. Needed because, unlike MIN_PAIRS_PER_DEGREE's lower bound, there
+#  is no upper bound on how many canonical pairs a full-timecourse,
+#  full-population run can surface at degree=1 (sisters) - every
+#  division event across every surviving lineage, potentially tens of
+#  thousands - and bootstrap_fold_change's own cost scales linearly in
+#  that count, redone from scratch on EVERY resample:
+#  each of N_BOOTSTRAP=500 resamples redraws roughly
+#  (this combination's own pair count) * N_NULL_PER_PAIR=100 individual
+#  null-distance lookups, so the single slowest combination's own pair
+#  count - not the number of CPU cores available to run the other 47
+#  combinations alongside it - is what actually sets this notebook's
+#  wall-clock floor (Amdahl's law: parallelizing across combinations
+#  can't shrink any ONE combination's own sequential cost).
+#  3000: at MAX_PAIRS_PER_COMBINATION=3000, N_NULL_PER_PAIR=100,
+#  N_BOOTSTRAP=500, one combination's own worst-case cost is bounded at
+#  3000 * 100 * 500 = 1.5e8 null-distance lookups - a couple of orders
+#  of magnitude below the tens-of-thousands-of-pairs case this is meant
+#  to cap, while still keeping a bootstrap sample two orders of
+#  magnitude above MIN_PAIRS_PER_DEGREE=20 (comfortably enough real
+#  pairs behind the tree-level resample for a trustworthy CI - this is a
+#  compute cap, not a statistical correction, so it only ever matters
+#  for the small number of combinations rich enough in surviving pairs
+#  to need it in the first place).
+MAX_PAIRS_PER_COMBINATION = 3000
+
+#  distinct from TEST_SEED/BOOTSTRAP_SEED above for the same reason
+#  those two are distinct from each other - which canonical pairs get
+#  kept by the subsample is its own independent source of randomness,
+#  and shouldn't be correlated with either the main test's null draw or
+#  the bootstrap's own tree resampling.
+PAIR_SAMPLE_SEED = 7
+
 #  parallel jobs for notebooks/02_relatedness_by_degree.ipynb's own
 #  (condition, feature, degree) combinations (cell 3's process_modality -
 #  each combination's find_relative_pairs/canonical_index_pairs/

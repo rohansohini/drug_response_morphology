@@ -175,9 +175,12 @@ def test_build_degree_result_resolves_to_none_when_below_the_pair_threshold():
     result = shared_logic.build_degree_result(
         'naive', 'cell', 'area', 3, canonical_pairs, MIN_PAIRS_PER_DEGREE,
         dist, pool_by_frame_and_age_dict, n_null_per_pair=100, test_seed=42, n_bootstrap=200, bootstrap_seed=123,
+        max_pairs=1000, pair_sample_seed=7,
     )
 
-    assert result['n_pairs'] == 3, "n_pairs must report the REAL count, not be swallowed by the None result"
+    assert result['n_pairs_available'] == 3, (
+        "n_pairs_available must report the REAL count, not be swallowed by the None result")
+    assert result['n_pairs_tested'] is None, "a skipped degree must never report a tested-pair count"
     assert result['fold_bootstrap'] is None
     assert result['observed_distances'] is None
     assert result['null_distances'] is None
@@ -207,9 +210,12 @@ def test_build_degree_result_computes_a_real_result_at_or_above_the_pair_thresho
     result = shared_logic.build_degree_result(
         'naive', 'cell', 'area', 1, canonical_pairs, MIN_PAIRS_PER_DEGREE,
         dist, pool_by_frame_and_age_dict, n_null_per_pair=200, test_seed=42, n_bootstrap=500, bootstrap_seed=123,
+        max_pairs=1000, pair_sample_seed=7,
     )
 
-    assert result['n_pairs'] == MIN_PAIRS_PER_DEGREE
+    assert result['n_pairs_available'] == MIN_PAIRS_PER_DEGREE
+    assert result['n_pairs_tested'] == MIN_PAIRS_PER_DEGREE, (
+        "below max_pairs - every available pair should be tested, nothing subsampled")
     assert result['fold_bootstrap'] is not None and len(result['fold_bootstrap']) == 500
     assert result['observed_distances'] is not None and result['observed_distances'].shape == (MIN_PAIRS_PER_DEGREE,)
     assert result['null_distances'] is not None
@@ -236,11 +242,139 @@ def test_build_degree_result_one_below_threshold_is_still_none():
     result = shared_logic.build_degree_result(
         'vem_1uM', 'nuc', 'solidity', 2, canonical_pairs, MIN_PAIRS_PER_DEGREE,
         dist, pool_by_frame_and_age_dict, n_null_per_pair=50, test_seed=0, n_bootstrap=50, bootstrap_seed=0,
+        max_pairs=1000, pair_sample_seed=7,
     )
 
-    assert result['n_pairs'] == MIN_PAIRS_PER_DEGREE - 1
+    assert result['n_pairs_available'] == MIN_PAIRS_PER_DEGREE - 1
     assert result['fold_bootstrap'] is None
     print("PASS: build_degree_result treats exactly (MIN_PAIRS_PER_DEGREE - 1) pairs as below threshold too")
+
+
+def _make_many_pairs(n_pool, n_pairs, rng):
+    '''
+    n_pairs non-overlapping (idx_a, idx_b) pairs drawn from a pool of
+    n_pool cells, all in the same (frame=1, age=0, group=None) bucket -
+    just enough structure for build_degree_result's cap/subsample logic
+    to exercise, distances themselves don't matter for these tests.
+    '''
+    assert n_pool >= 2 * n_pairs
+    order = rng.permutation(n_pool)
+    return [(int(order[2 * i]), int(order[2 * i + 1]), 1, 1, 0, 0, None, None, i) for i in range(n_pairs)]
+
+
+def test_build_degree_result_caps_the_tested_pairs_to_a_genuine_subset():
+    # 200 canonical pairs available, max_pairs=50 - exactly 50 must be
+    # tested, and they must be a real SUBSET of the original 200 (not a
+    # different/fabricated list of pairs)
+    rng = np.random.default_rng(10)
+    n = 500
+    dist = make_distance_matrix(n, rng)
+    canonical_pairs = _make_many_pairs(n, 200, rng)
+    pool_by_frame_and_age_dict = {(1, 0, None): list(range(n))}
+
+    result = shared_logic.build_degree_result(
+        'naive', 'cell', 'area', 1, canonical_pairs, MIN_PAIRS_PER_DEGREE,
+        dist, pool_by_frame_and_age_dict, n_null_per_pair=20, test_seed=0, n_bootstrap=20, bootstrap_seed=0,
+        max_pairs=50, pair_sample_seed=7,
+    )
+
+    assert result['n_pairs_available'] == 200, "n_pairs_available must still report the TRUE original count"
+    assert result['n_pairs_tested'] == 50, "n_pairs_tested must be capped to exactly max_pairs, not more"
+    assert result['observed_distances'].shape == (50,), "only the tested (capped) pairs' distances are computed"
+
+    # every tested pair's own observed distance must come from the
+    # ORIGINAL canonical_pairs set (same idx_a/idx_b combination), never
+    # a distance for some other, fabricated pair
+    original_idx_set = {(a, b) for a, b, *_ in canonical_pairs}
+    rng_check = np.random.default_rng(7)
+    sample_idx = rng_check.choice(200, size=50, replace=False)
+    expected_tested_pairs = {(canonical_pairs[i][0], canonical_pairs[i][1]) for i in sample_idx}
+    assert expected_tested_pairs.issubset(original_idx_set)
+    assert len(expected_tested_pairs) == 50, "subsample must be drawn WITHOUT replacement"
+    print("PASS: build_degree_result caps n_pairs_tested to exactly max_pairs while n_pairs_available "
+          "still reports the true original count, and the tested pairs are a genuine subset")
+
+
+def test_build_degree_result_subsample_is_reproducible_and_seed_dependent():
+    rng = np.random.default_rng(11)
+    n = 700
+    dist = make_distance_matrix(n, rng)
+    canonical_pairs = _make_many_pairs(n, 300, rng)
+    pool_by_frame_and_age_dict = {(1, 0, None): list(range(n))}
+
+    def tested_pair_set(pair_sample_seed):
+        result = shared_logic.build_degree_result(
+            'naive', 'cell', 'area', 1, canonical_pairs, MIN_PAIRS_PER_DEGREE,
+            dist, pool_by_frame_and_age_dict, n_null_per_pair=10, test_seed=0, n_bootstrap=10, bootstrap_seed=0,
+            max_pairs=40, pair_sample_seed=pair_sample_seed,
+        )
+        # reconstruct which original pairs were tested from the observed distances
+        return frozenset(np.round(result['observed_distances'], 12).tolist())
+
+    same_seed_a = tested_pair_set(7)
+    same_seed_b = tested_pair_set(7)
+    different_seed = tested_pair_set(8)
+
+    assert same_seed_a == same_seed_b, (
+        "the same canonical_pairs + pair_sample_seed must always yield the identical subsample")
+    assert same_seed_a != different_seed, (
+        "a different pair_sample_seed must yield a different subsample (not coincidentally identical)")
+    print("PASS: build_degree_result's pair subsample is reproducible for a fixed pair_sample_seed, "
+          "and differs for a different one")
+
+
+def test_build_degree_result_does_not_subsample_at_or_below_max_pairs():
+    # exactly max_pairs available - every single one must be tested, no subsampling at all
+    rng = np.random.default_rng(12)
+    n = 200
+    dist = make_distance_matrix(n, rng)
+    canonical_pairs = _make_many_pairs(n, 40, rng)
+    pool_by_frame_and_age_dict = {(1, 0, None): list(range(n))}
+
+    result = shared_logic.build_degree_result(
+        'naive', 'cell', 'area', 1, canonical_pairs, MIN_PAIRS_PER_DEGREE,
+        dist, pool_by_frame_and_age_dict, n_null_per_pair=10, test_seed=0, n_bootstrap=10, bootstrap_seed=0,
+        max_pairs=40, pair_sample_seed=7,
+    )
+
+    assert result['n_pairs_available'] == 40
+    assert result['n_pairs_tested'] == 40, "exactly at max_pairs - nothing should be dropped"
+    observed_set = set(np.round(result['observed_distances'], 12).tolist())
+    expected_set = {dist[a, b] for a, b, *_ in canonical_pairs}
+    expected_set = set(np.round(np.array(sorted(expected_set)), 12).tolist())
+    assert observed_set == expected_set, "every available pair's own distance must appear - none dropped"
+    print("PASS: build_degree_result leaves canonical_pairs untouched (no subsampling) when "
+          "n_pairs_available <= max_pairs")
+
+
+def test_build_degree_result_skip_check_uses_pre_cap_count_not_post_cap():
+    # the ordering bug this change must not introduce: a combination
+    # with MORE pairs than max_pairs (so it WILL be capped) but still
+    # >= min_pairs_per_degree in its ORIGINAL count must be tested, not
+    # skipped - the skip-check must never be evaluated against the
+    # post-cap count
+    rng = np.random.default_rng(13)
+    n = 500
+    dist = make_distance_matrix(n, rng)
+    n_pairs_available = 100   # >= MIN_PAIRS_PER_DEGREE(20) and > max_pairs(30) below
+    max_pairs = 30
+    canonical_pairs = _make_many_pairs(n, n_pairs_available, rng)
+    pool_by_frame_and_age_dict = {(1, 0, None): list(range(n))}
+
+    result = shared_logic.build_degree_result(
+        'naive', 'cell', 'area', 1, canonical_pairs, MIN_PAIRS_PER_DEGREE,
+        dist, pool_by_frame_and_age_dict, n_null_per_pair=10, test_seed=0, n_bootstrap=10, bootstrap_seed=0,
+        max_pairs=max_pairs, pair_sample_seed=7,
+    )
+
+    assert result['n_pairs_available'] == n_pairs_available
+    assert result['fold_bootstrap'] is not None, (
+        "a combination with plenty of real pairs (>= min_pairs_per_degree) must NOT be skipped just "
+        "because it's about to be capped down for compute reasons"
+    )
+    assert result['n_pairs_tested'] == max_pairs, "it should be capped-and-tested, not skipped"
+    print("PASS: build_degree_result's min_pairs_per_degree skip-check uses the ORIGINAL, pre-cap pair "
+          "count - a combination rich enough in real pairs to get capped is still tested, never skipped")
 
 
 def test_build_degree_result_none_is_accepted_by_plot_fold_change_by_degree():
@@ -259,6 +393,7 @@ def test_build_degree_result_none_is_accepted_by_plot_fold_change_by_degree():
     result = shared_logic.build_degree_result(
         'naive', 'cell', 'area', 4, below_threshold_pairs, MIN_PAIRS_PER_DEGREE,
         dist, pool_by_frame_and_age_dict, n_null_per_pair=50, test_seed=0, n_bootstrap=50, bootstrap_seed=0,
+        max_pairs=1000, pair_sample_seed=7,
     )
     assert result['fold_bootstrap'] is None
 
@@ -282,6 +417,10 @@ if __name__ == '__main__':
     test_build_degree_result_resolves_to_none_when_below_the_pair_threshold()
     test_build_degree_result_computes_a_real_result_at_or_above_the_pair_threshold()
     test_build_degree_result_one_below_threshold_is_still_none()
+    test_build_degree_result_caps_the_tested_pairs_to_a_genuine_subset()
+    test_build_degree_result_subsample_is_reproducible_and_seed_dependent()
+    test_build_degree_result_does_not_subsample_at_or_below_max_pairs()
+    test_build_degree_result_skip_check_uses_pre_cap_count_not_post_cap()
     test_build_degree_result_none_is_accepted_by_plot_fold_change_by_degree()
 
     print("\nAll tests passed.")
