@@ -179,3 +179,23 @@ TEST_SEED       = 42
 
 N_BOOTSTRAP    = 2000
 BOOTSTRAP_SEED = 123   # different from TEST_SEED so bootstrap resampling noise isn't correlated with the main test's own null draw
+
+#  parallel jobs for notebooks/02_relatedness_by_degree.ipynb's own
+#  (condition, feature, degree) combinations (cell 3's process_modality -
+#  each combination's find_relative_pairs/canonical_index_pairs/
+#  shared_logic.build_degree_result call is fully independent of every
+#  other, including the N_BOOTSTRAP=2000 sequential resamples inside it,
+#  so farming them out via joblib.Parallel is what actually uses more
+#  than one core here - same joblib.Parallel(n_jobs=...)(delayed(...)...)
+#  pattern as analyses/03_vem_pretreatment's own N_JOBS (see that
+#  analysis's config.py), just applied to this analysis's own
+#  independent unit of work instead of CAJAL mask-type parallelism.
+#  8, to match this analysis's own slurm_submit.sh --cpus-per-task=8 (far
+#  fewer than analysis 03's 52 - this analysis's job is much lighter than
+#  a CAJAL run, see this file's own module docstring). Running this
+#  notebook locally/interactively instead of via slurm_submit.sh (e.g.
+#  the whole reason this setting exists) should set this to however many
+#  cores are ACTUALLY available there - leaving it at 8 would either
+#  under-use a bigger workstation or silently oversubscribe a smaller
+#  laptop, neither of which this hardcoded default can know in advance.
+N_JOBS = 8
