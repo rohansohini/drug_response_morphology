@@ -177,14 +177,28 @@ MIN_PAIRS_PER_DEGREE = 20
 N_NULL_PER_PAIR = 100     # frame-, age-, and m_label-matched random pairs drawn per real pair
 TEST_SEED       = 42
 
-N_BOOTSTRAP    = 2000
+#  500, not analysis 04's own 2000 (that analysis's own config.py,
+#  left alone - see this analysis's own notebooks/02_relatedness_by_degree.ipynb
+#  module docstring/README for why this one is exploratory, not meant
+#  to produce final publication-grade confidence intervals): this
+#  analysis's full-timecourse, full-population run (no sampling budget
+#  at all - see CONDITIONS's own comment above) means every bucket this
+#  resamples is already well-populated, so 500 resamples still gives a
+#  usably tight bootstrap CI for an exploratory look, at a fraction of
+#  2000's own per-combination cost (this is exactly the sequential,
+#  per-combination cost _run_degree_combination's own docstring points
+#  to as what parallelizing across config.N_JOBS workers doesn't shrink
+#  on its own). If a later result here is worth pinning down more
+#  tightly, raise this back up and re-run just that one
+#  (condition, feature, degree) combination rather than the whole thing.
+N_BOOTSTRAP    = 500
 BOOTSTRAP_SEED = 123   # different from TEST_SEED so bootstrap resampling noise isn't correlated with the main test's own null draw
 
 #  parallel jobs for notebooks/02_relatedness_by_degree.ipynb's own
 #  (condition, feature, degree) combinations (cell 3's process_modality -
 #  each combination's find_relative_pairs/canonical_index_pairs/
 #  shared_logic.build_degree_result call is fully independent of every
-#  other, including the N_BOOTSTRAP=2000 sequential resamples inside it,
+#  other, including the N_BOOTSTRAP=500 sequential resamples inside it,
 #  so farming them out via joblib.Parallel is what actually uses more
 #  than one core here - same joblib.Parallel(n_jobs=...)(delayed(...)...)
 #  pattern as analyses/03_vem_pretreatment's own N_JOBS (see that
