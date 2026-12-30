@@ -1,5 +1,7 @@
 import os
+import sys
 import time
+import traceback
 
 import config
 from pipeline.discover_raw_data  import discover_tracks
@@ -163,6 +165,10 @@ def main():
 
     print(f"Found conditions: {list(config.DRUG_DIRS.keys())}")
 
+    skipped  = []
+    succeeded = []
+    failed   = []  # list of (drug, exception) tuples
+
     for drug, drug_dir in config.DRUG_DIRS.items():
         # {drug}_metadata.csv is the last file process_drug() writes, so its
         # presence means that drug's run already finished - skip it rather
@@ -171,9 +177,48 @@ def main():
         out_path = os.path.join(config.PROCESSED_DATA_DIR, f"{drug}_metadata.csv")
         if os.path.exists(out_path):
             print(f"\nSkipping {drug}: {out_path} already exists")
+            skipped.append(drug)
             continue
 
-        process_drug(drug, drug_dir, config.DAY0_FRAMES[drug])
+        try:
+            process_drug(drug, drug_dir, config.DAY0_FRAMES[drug])
+        except Exception as e:
+            # Conditions are fully independent (each reads its own drug_dir
+            # and writes its own {drug}_metadata.csv / own masks) - a failure
+            # processing one (e.g. a corrupt .mat file, a malformed track
+            # table, an assertion failure somewhere in the 7-step pipeline)
+            # must not prevent every other, likely-fine condition from ever
+            # being attempted in this (long-running, SLURM-submitted) job.
+            print(f"\n{'!'*50}")
+            print(f"!!! FAILED: {drug}")
+            print(f"{'!'*50}")
+            print(traceback.format_exc())
+            print(f"{'!'*50}\n")
+            failed.append((drug, e))
+            continue
+        else:
+            succeeded.append(drug)
+
+    # --- final summary ---
+    # a long job's tail output needs to show at a glance whether everything
+    # actually completed, rather than requiring someone to scroll back
+    # through potentially-huge per-condition logs to notice a failure
+    # buried in the middle
+    print(f"\n{'='*50}")
+    print("Final summary")
+    print(f"{'='*50}")
+    print(f"  Succeeded ({len(succeeded)}): {succeeded}")
+    print(f"  Skipped, already done ({len(skipped)}): {skipped}")
+    if failed:
+        print(f"  FAILED ({len(failed)}):")
+        for drug, e in failed:
+            print(f"    - {drug}: {e}")
+    else:
+        print(f"  Failed (0): []")
+    print(f"{'='*50}")
+
+    if failed:
+        sys.exit(1)
 
 
 if __name__ == '__main__':
