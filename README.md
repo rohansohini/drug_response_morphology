@@ -36,6 +36,10 @@ Asks whether sister cells, and separately cousin cells, are morphologically more
 
 Runs CAJAL on `vem_1uM` alone, across its entire available timecourse (not just the first 13 frames), to test whether its subclasses separate more clearly later than the frame range `naive_vs_vem` uses.
 
+### [`basic_shape_features`](analyses/06_basic_shape_features/README.md)
+
+**Exploratory** - asks the same two questions as `vem_pretreatment` (does pre-treatment shape predict fate?) and `vem_144hr_lineage_relatedness` (does relatedness-driven similarity decay across generations?), but with three cheap scalar shape descriptors (area, eccentricity, solidity, via `skimage.measure.regionprops_table`) instead of CAJAL's GW distance matrix - no CAJAL run at all, which is cheap enough to afford an entire available timecourse and population for both `naive` and `vem_1uM` at once.
+
 ---
 
 ## Directory structure
@@ -97,11 +101,18 @@ drug_response_morphology/
 │   │   ├── slurm_submit.sh
 │   │   ├── notebooks/
 │   │   └── output/                    # generated (gitignored): output/{condition}/...
-│   └── 05_vem_full_timecourse/
+│   ├── 05_vem_full_timecourse/
+│   │   ├── README.md
+│   │   ├── main.py                    # single-condition CAJAL run, every available frame
+│   │   ├── config.py                  # drug (fixed to vem_1uM), sampling budget, paths
+│   │   ├── select_cells.py            # single-condition water-filled sampling, no frame cap
+│   │   ├── slurm_submit.sh
+│   │   ├── notebooks/
+│   │   └── output/                    # generated (gitignored)
+│   └── 06_basic_shape_features/       # EXPLORATORY - may or may not be kept, see its own README
 │       ├── README.md
-│       ├── main.py                    # single-condition CAJAL run, every available frame
-│       ├── config.py                  # drug (fixed to vem_1uM), sampling budget, paths
-│       ├── select_cells.py            # single-condition water-filled sampling, no frame cap
+│       ├── main.py                    # no CAJAL at all - regionprops_table shape features, every condition's full timecourse
+│       ├── config.py                  # three conditions (vem_1uM_144hrsbefore, naive, vem_1uM), each its own role, paths
 │       ├── slurm_submit.sh
 │       ├── notebooks/
 │       └── output/                    # generated (gitignored)
