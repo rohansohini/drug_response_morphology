@@ -228,7 +228,9 @@ Off by default - nothing above changes unless `REPEAT_RUN=1` is explicitly set, 
 
 ## Classification scheme
 
-`shared/classify.py`'s `classify_subclass()` maps `m_label`/`k_label` (from `process_imaging_data`'s `cloneClassification`) to a subclass. The actual numeric scheme is declared explicitly in each analysis's own `config.py` (`DYING_M_LABEL`, `PERSISTING_M_LABEL`, `PROLIF_M_LABEL`, `SLOW_K_LABELS`, `FAST_K_LABELS`) rather than hardcoded in `shared/`. Every analysis currently uses the same values:
+`shared/classify.py`'s `classify_subclass()` maps `m_label`/`k_label` (from `process_imaging_data`'s `cloneClassification`) to a subclass. The actual numeric scheme is declared explicitly in each analysis's own `config.py` rather than hardcoded in `shared/`.
+
+`DYING_M_LABEL`/`PERSISTING_M_LABEL`/`PROLIF_M_LABEL` are confirmed stable across every experiment, and every analysis currently uses the same values for them (`1`/`2`/`3`). `k_label`'s slow-vs-fast-proliferator split is different: that k-means clustering is fit INDEPENDENTLY per raw experiment, so which numeric `k_label` values mean "slow" vs. "fast" isn't guaranteed stable across conditions, or even across a repeat run of a condition vs. its original run. Each analysis therefore declares a `PROLIF_K_LABELS_BY_CONDITION` dict, keyed by condition, rather than one flat pair of lists applied to everything it touches - `shared/classify.py`'s `resolve_prolif_k_labels()` looks up (and validates) a given condition's own `slow`/`fast` lists from it. Every condition currently uses the same placeholder values:
 
 | Subclass | Rule |
 |---|---|
@@ -237,7 +239,7 @@ Off by default - nothing above changes unless `REPEAT_RUN=1` is explicitly set, 
 | `slow_prolif` | `m_label == 3` and `k_label` in {1, 2} |
 | `fast_prolif` | `m_label == 3` and `k_label` in {3, 4, 5, 6} |
 
-What the upstream k-means clusters (`k_label` 1-6) actually represent, and why 1-2 means "slow" vs. 3-6 "fast", isn't derivable from either this repo or `process_imaging_data`. That's domain knowledge from whoever set up the clustering.
+What the upstream k-means clusters (`k_label` 1-6) actually represent, and why 1-2 means "slow" vs. 3-6 "fast" for a given condition, isn't derivable from either this repo or `process_imaging_data`. That's domain knowledge from whoever set up that condition's own clustering, and should be confirmed per condition before trusting a result that depends on slow vs. fast proliferator classification.
 
 ---
 

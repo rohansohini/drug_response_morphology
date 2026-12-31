@@ -37,16 +37,29 @@ TOTAL_CELL_BUDGET = 30_000
 #  that vem's subclasses only separate clearly later than frame 13.
 
 ###### Classification scheme (from process_imaging_data's cloneClassification)
-#  m_label: 1 = dying, 2 = persister, 3 = proliferator. Within m_label == 3,
-#  k_label splits slow (1, 2) vs fast (3, 4, 5, 6) proliferators. This
-#  mapping's biological basis (what the upstream k-means clusters actually
-#  represent) isn't derivable from this repo - confirm with whoever set up
-#  that clustering if you need to verify it. See shared/classify.py.
+#  m_label: 1 = dying, 2 = persister, 3 = proliferator - confirmed stable
+#  across every experiment. This mapping's biological basis (what the
+#  upstream k-means clusters actually represent) isn't derivable from
+#  this repo - confirm with whoever set up that clustering if you need
+#  to verify it. See shared/classify.py.
 DYING_M_LABEL      = 1
 PERSISTING_M_LABEL = 2
 PROLIF_M_LABEL     = 3
-SLOW_K_LABELS      = [1, 2]
-FAST_K_LABELS      = [3, 4, 5, 6]
+
+#  Within m_label == 3, k_label splits slow vs fast proliferators - but
+#  that k-means clustering is fit INDEPENDENTLY per raw experiment, so
+#  which numeric k_label values mean 'slow' vs 'fast' isn't guaranteed
+#  stable across conditions, or even across a repeat run of a condition
+#  vs. its original run (see shared/repeat_mode.py). Keyed by condition
+#  so each gets its own scheme - see shared/classify.py's
+#  resolve_prolif_k_labels(). The values below are copied from this
+#  repo's old flat scheme as a placeholder - CONFIRM this condition's
+#  own true mapping (e.g. against its own k-means fit / whoever set up
+#  the clustering) before trusting results that depend on slow vs. fast
+#  proliferator classification.
+PROLIF_K_LABELS_BY_CONDITION = {
+    DRUG: {'slow': [1, 2], 'fast': [3, 4, 5, 6]},
+}
 
 ###### Paths
 #  process_imaging_data's output is read directly from its own

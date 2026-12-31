@@ -47,3 +47,47 @@ def classify_subclass(df: pd.DataFrame, dying_m_label: int, persisting_m_label: 
         )
 
     return subclass
+
+
+def resolve_prolif_k_labels(scheme_by_condition: dict, condition: str) -> tuple[list[int], list[int]]:
+    '''
+    Look up a condition's own slow/fast proliferator k_label scheme.
+
+    k_label's slow/fast meaning comes from an upstream k-means clustering
+    fit INDEPENDENTLY per raw experiment - which numeric k_label values
+    mean 'slow' vs. 'fast' proliferator isn't guaranteed stable across
+    conditions, or even across a repeat run of a condition vs. its
+    original run (see each analysis's own config.py). Each analysis
+    therefore keys its scheme by condition rather than declaring one flat
+    pair of lists for everything it touches - this centralizes the
+    lookup+validation that would otherwise be duplicated at every call
+    site that needs a condition's own slow_k_labels/fast_k_labels before
+    calling classify_subclass or compute_frame1_fate_percentages.
+
+    Inputs:
+        scheme_by_condition: {condition: {'slow': [k_label, ...], 'fast': [k_label, ...]}}
+        condition:            which condition's scheme to look up
+    Outputs:
+        (slow_k_labels, fast_k_labels)
+    '''
+    if condition not in scheme_by_condition:
+        raise ValueError(
+            f"no slow/fast k_label scheme configured for condition {condition!r} - "
+            f"configured condition(s): {sorted(scheme_by_condition)}"
+        )
+    scheme = scheme_by_condition[condition]
+
+    missing_keys = {'slow', 'fast'} - set(scheme)
+    assert not missing_keys, (
+        f"condition {condition!r}'s scheme is missing key(s) {sorted(missing_keys)} - "
+        f"expected a dict with both 'slow' and 'fast' keys"
+    )
+
+    slow_k_labels, fast_k_labels = scheme['slow'], scheme['fast']
+    overlap = set(slow_k_labels) & set(fast_k_labels)
+    assert not overlap, (
+        f"condition {condition!r}'s 'slow' and 'fast' k_label lists share value(s) {sorted(overlap)} - "
+        f"a k_label can't mean both slow and fast proliferator for the same condition"
+    )
+
+    return slow_k_labels, fast_k_labels

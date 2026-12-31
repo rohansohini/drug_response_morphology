@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 
 import config
-from shared.classify import classify_subclass
+from shared.classify import classify_subclass, resolve_prolif_k_labels
 from shared.allocation import water_fill_allocate
 
 
@@ -72,13 +72,15 @@ def select_cells(metadata_by_condition: dict[str, pd.DataFrame]) -> pd.DataFrame
         weight = config.CONDITION_WEIGHTS[condition]
         condition_budget = round(config.TOTAL_CELL_BUDGET * weight)
 
+        slow_k_labels, fast_k_labels = resolve_prolif_k_labels(config.PROLIF_K_LABELS_BY_CONDITION, condition)
+
         visible = df[df['has_mask'] & df['frame'].isin(overlapping_frames)].copy()
         visible['condition'] = condition
         visible['subclass']  = classify_subclass(
             visible,
             dying_m_label=config.DYING_M_LABEL, persisting_m_label=config.PERSISTING_M_LABEL,
             prolif_m_label=config.PROLIF_M_LABEL,
-            slow_k_labels=config.SLOW_K_LABELS, fast_k_labels=config.FAST_K_LABELS,
+            slow_k_labels=slow_k_labels, fast_k_labels=fast_k_labels,
         )
 
         bucket_sizes = visible.groupby(['frame', 'subclass']).size().to_dict()
