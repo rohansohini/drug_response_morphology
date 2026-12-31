@@ -18,11 +18,9 @@ DRUG_DIRS = {
     'tram_6nM': '/projects/b1042/GoyalLab/sohini/drug_response_morphology/raw_data/tram_6nM'
 }
 
-#  Frame (1-indexed) each condition's drug was actually added on. 1 for
-#  most conditions. Use a later frame only for a condition that starts
-#  imaging BEFORE day 0 (a pre-treatment baseline) - see
-#  pipeline/append_labels.py for how this controls label pairing.
-#  Every DRUG_DIRS key needs an entry here (main.py asserts this).
+#  Frame (1-indexed) each condition's drug was added on. 1 for most
+#  conditions; higher only for a baseline that images before day 0.
+#  Every DRUG_DIRS key needs an entry here.
 DAY0_FRAMES = {
     'naive':            1,
     'vem_1uM':          1,
@@ -32,10 +30,9 @@ DAY0_FRAMES = {
     'tram_6nM':         1,
 }
 
-#  Each condition's own slow-vs-fast proliferator k_label split (fit
-#  independently per condition, so this can differ condition to
-#  condition - see README.md for more). A repeat run needs its own
-#  '{condition}_repeat' entry too - never copied from the original.
+#  Each condition's own slow-vs-fast proliferator k_label split - can
+#  differ condition to condition. A repeat run needs its own
+#  '{condition}_repeat' entry too, never copied from the original.
 PROLIF_K_LABELS_BY_CONDITION = {
     'naive':                        {'slow': [1, 2],    'fast': [3, 4, 5, 6]},
     'naive_repeat':                 {'slow': [1, 2],    'fast': [3, 4, 5, 6]},
@@ -53,7 +50,7 @@ PROLIF_K_LABELS_BY_CONDITION = {
 
 #  Conditions with a second '{condition}_repeat' raw folder already on
 #  disk. Add its own PROLIF_K_LABELS_BY_CONDITION['{condition}_repeat']
-#  entry above too (DRUG_DIRS/DAY0_FRAMES get theirs for free, below).
+#  entry above too.
 REPEAT_CONDITIONS = ['naive', 'vem_1uM', 'vem_1uM_48hrsbefore', 'vem_1uM_144hrsbefore', 'gem_2.5nM', 'tram_6nM']
 
 # ============================================================
@@ -77,7 +74,3 @@ COMBINED_MASKS_DIR = os.path.join(PROCESSED_DATA_DIR, 'combined_masks')
 N_JOBS    = 16
 BUFFER    = 2
 IMG_SIZE  = 2501
-
-#  No frame cutoff here - every analysis caps its own frame range
-#  explicitly instead (frames beyond ~13 get unreliable from crowding,
-#  but which frames are trustworthy enough is specific to each analysis).
