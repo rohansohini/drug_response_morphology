@@ -32,24 +32,10 @@ DAY0_FRAMES = {
     'tram_6nM':         1,
 }
 
-#  Each condition's own slow-vs-fast proliferator k_label split. The
-#  upstream k-means clustering that produces k_label is fit independently
-#  per condition, so which cluster IDs mean "slow" vs "fast" can genuinely
-    'naive':                 {'slow': [1, 2], 'fast': [3, 4, 5, 6>
-    'vem_1uM':               {'slow': [1, 2], 'fast': [3, 4, 5, 6>
-    'vem_1uM_48hrsbefore':   {'slow': [1, 2], 'fast': [3, 4, 5, 6>
-    'vem_1uM_144hrsbefore':  {'slow': [1],    'fast': [2, 3, 4, 5>
-    'gem_2.5nM':             {'slow': [1, 2], 'fast': [3, 4, 5, 6>
-    'tram_6nM':              {'slow': [1],    'fast': [2, 3, 4, 5>
-#  differ condition to condition (and for a repeat run vs. its original -
-#  see REPEAT_CONDITIONS below). Every downstream analysis reads this one
-#  copy (via shared/classify.py's load_central_prolif_scheme()) instead of
-#  keeping its own - process_imaging_data itself never uses this; it only
-#  writes raw m_label/k_label (see main.py).
-#
-#  VALUES BELOW ARE UNVERIFIED PLACEHOLDERS - confirm each condition's
-#  true mapping (against that condition's own k-means fit) before
-#  trusting any result that depends on slow vs. fast classification.
+#  Each condition's own slow-vs-fast proliferator k_label split (fit
+#  independently per condition, so this can differ condition to
+#  condition - see README.md for more). A repeat run needs its own
+#  '{condition}_repeat' entry too - never copied from the original.
 PROLIF_K_LABELS_BY_CONDITION = {
     'naive':                        {'slow': [1, 2],    'fast': [3, 4, 5, 6]},
     'naive_repeat':                 {'slow': [1, 2],    'fast': [3, 4, 5, 6]},
@@ -63,18 +49,12 @@ PROLIF_K_LABELS_BY_CONDITION = {
     'gem_2.5nM_repeat':             {'slow': [1],       'fast': [2, 3, 4, 5, 6]},
     'tram_6nM':                     {'slow': [1],       'fast': [2, 3, 4, 5, 6]},
     'tram_6nM_repeat':              {'slow': [1, 2],    'fast': [3, 4, 5, 6]},
-
 }
 
-#  Repeat experiments: list a condition here once its own
-#  '{condition}_repeat' raw folder exists on disk. DRUG_DIRS/DAY0_FRAMES
-#  entries for it are derived automatically just below - but
-#  PROLIF_K_LABELS_BY_CONDITION is NOT (a repeat's k-means fit can map
-#  slow/fast differently than the original's), so add its own explicit
-#  entry above too, e.g.:
-#    PROLIF_K_LABELS_BY_CONDITION['vem_1uM_144hrsbefore_repeat'] = {'slow': [...], 'fast': [...]}
-#  (the loop below fails loudly if you forget).
-REPEAT_CONDITIONS = ['naive', 'vem_1uM', 'vem_uM_48hrsbefore', 'vem_1uM_144hrsbefore', 'gem_2.5nM', 'tram_6nM']   # e.g. ['vem_1uM_144hrsbefore'] once that folder exists
+#  Conditions with a second '{condition}_repeat' raw folder already on
+#  disk. Add its own PROLIF_K_LABELS_BY_CONDITION['{condition}_repeat']
+#  entry above too (DRUG_DIRS/DAY0_FRAMES get theirs for free, below).
+REPEAT_CONDITIONS = ['naive', 'vem_1uM', 'vem_1uM_48hrsbefore', 'vem_1uM_144hrsbefore', 'gem_2.5nM', 'tram_6nM']
 
 # ============================================================
 #  Below this line: derived from the above - no need to edit by hand.
