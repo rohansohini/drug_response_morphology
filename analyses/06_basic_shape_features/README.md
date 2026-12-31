@@ -9,7 +9,7 @@
 ## Three conditions, three different roles
 
 - **`vem_1uM_144hrsbefore`** (`config.PRETREATMENT_CONDITION`) - reuses analysis 03's own `'144hr'` condition exactly (`day0_frame=7`, frame 1 only). The ONLY one of the three conditions with genuine **pre-treatment** imaging (frame 1 is 6 days before vemurafenib is added) - used by `notebooks/01_morphology_predicts_fate.ipynb`.
-- **`naive`** and **`vem_1uM`** - used by `notebooks/02_relatedness_by_degree.ipynb`, each over its OWN entire available timecourse (no frame cap, no sampling budget - see `config.py`'s own comment contrasting this with `analyses/01_naive_vs_vem`'s `MAX_FRAME=13` cap and `analyses/05`'s single-condition restriction, both driven by CAJAL's cost rather than any real scientific choice).
+- **`naive`** and **`vem_1uM`** - used by `notebooks/02_relatedness_by_degree.ipynb` and `notebooks/03_fate_convergence.ipynb`, each over its OWN entire available timecourse (no frame cap, no sampling budget - see `config.py`'s own comment contrasting this with `analyses/01_naive_vs_vem`'s `MAX_FRAME=13` cap and `analyses/05`'s single-condition restriction, both driven by CAJAL's cost rather than any real scientific choice).
 
 ---
 
@@ -47,9 +47,28 @@ Ends with a flat `plot_data.csv` export - one row per real/null distance per (mo
 
 ---
 
+## `notebooks/03_fate_convergence.ipynb`
+
+Opposite inclusion criterion from notebook 02: instead of within-lineage relative pairs, this asks
+whether UNRELATED cells (different founding lineages - `lin_id` - entirely) that land on the SAME
+eventual fate (`shared.classify.classify_subclass`) grow more morphologically similar to each other
+over time than unrelated cells with DIFFERENT fates. For each (modality, condition, feature,
+frame): samples cross-lineage pairs directly by rejection sampling (never enumerates a frame's own
+full O(n^2) cross product - `shared_logic.sample_cross_lineage_fate_pairs`), capped at
+`config.MAX_PAIRS_PER_COMBINATION` per (frame, pair-type) same as notebook 02's own cap, split into
+same-fate/different-fate buckets, and tests each against a frame-AND-age-matched (but NOT
+fate-matched - fate is what's being tested here) null via the SAME
+`pair_distance_permutation_test`/`bootstrap_fold_change` calls notebook 02 makes
+(`shared_logic.build_frame_fate_result`, a thin wrapper around `build_degree_result`). Plots
+fold-change vs. FRAME via `shared.pair_similarity.plot_fold_change_by_degree` unchanged (that
+function only ever sorts/plots whatever numeric keys its `series` dict holds - nothing in it is
+specific to "degree").
+
+---
+
 ## Configuration
 
-`config.py`'s `CONDITIONS` dict holds each of the three conditions' own drug name and `frames` (an explicit list for `vem_1uM_144hrsbefore`, `None` for `naive`/`vem_1uM` - see `main.py` above). `_RAW_DATA_ROOT`/`raw_drug_dir()`/`lineage_mat_path()`/`clone_kmeans_mat_path()` are reused from analysis 03's own pattern, specific to `vem_1uM_144hrsbefore` (only it resolves a frame-1 lineage's eventual fate mixture - `naive`/`vem_1uM` never touch raw `.mat` lineage/clone files). `DEGREES` and `MIN_PAIRS_PER_DEGREE` (default 20 - see `config.py`'s own comment for why) control analysis 2's degree sweep and skip threshold; `N_NULL_PER_PAIR`/`TEST_SEED`/`N_BOOTSTRAP`/`BOOTSTRAP_SEED` follow the exact same pattern as analysis 04's own config.py. `output_dir()`/`shape_features_csv_path()` take a `condition` argument, same as every other analysis's per-condition path builders.
+`config.py`'s `CONDITIONS` dict holds each of the three conditions' own drug name and `frames` (an explicit list for `vem_1uM_144hrsbefore`, `None` for `naive`/`vem_1uM` - see `main.py` above). `_RAW_DATA_ROOT`/`raw_drug_dir()`/`lineage_mat_path()`/`clone_kmeans_mat_path()` are reused from analysis 03's own pattern, specific to `vem_1uM_144hrsbefore` (only it resolves a frame-1 lineage's eventual fate mixture - `naive`/`vem_1uM` never touch raw `.mat` lineage/clone files). `DEGREES` and `MIN_PAIRS_PER_DEGREE` (default 20 - see `config.py`'s own comment for why) control analysis 2's degree sweep and skip threshold; `N_NULL_PER_PAIR`/`TEST_SEED`/`N_BOOTSTRAP`/`BOOTSTRAP_SEED`/`MAX_PAIRS_PER_COMBINATION`/`PAIR_SAMPLE_SEED` follow the exact same pattern as analysis 04's own config.py, and are reused UNCHANGED by analysis 3 (`MIN_PAIRS_PER_FRAME` is just `MIN_PAIRS_PER_DEGREE` under its own name; `FATE_PAIR_MAX_DRAWS_FACTOR` is specific to analysis 3's own rejection-sampling pair selection - see `shared_logic.sample_cross_lineage_fate_pairs`). `output_dir()`/`shape_features_csv_path()` take a `condition` argument, same as every other analysis's per-condition path builders.
 
 ---
 
@@ -62,4 +81,4 @@ cd analyses/06_basic_shape_features
 sbatch slurm_submit.sh
 ```
 
-Then open `notebooks/01_morphology_predicts_fate.ipynb` and `notebooks/02_relatedness_by_degree.ipynb` in Jupyter and run them top to bottom.
+Then open `notebooks/01_morphology_predicts_fate.ipynb`, `notebooks/02_relatedness_by_degree.ipynb`, and `notebooks/03_fate_convergence.ipynb` in Jupyter and run them top to bottom (03 reads the same `{condition}_shape_features.csv` 02 does - no separate extraction step needed).

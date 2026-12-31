@@ -247,6 +247,21 @@ MAX_PAIRS_PER_COMBINATION = 3000
 #  the bootstrap's own tree resampling.
 PAIR_SAMPLE_SEED = 7
 
+###### Fate-convergence parameters (notebooks/03_fate_convergence.ipynb)
+#  Same floor as MIN_PAIRS_PER_DEGREE and the same reasoning (too few
+#  pairs behind a tree-level bootstrap isn't trustworthy) - kept as its
+#  own name because a "cluster" here is a (lin_id_a, lin_id_b) pair
+#  combination, not a single lineage tree (see
+#  shared_logic.build_fate_canonical_pairs).
+MIN_PAIRS_PER_FRAME = MIN_PAIRS_PER_DEGREE
+
+#  shared_logic.sample_cross_lineage_fate_pairs' own safety cap: give up
+#  filling a (frame, same_fate/diff_fate) bucket once
+#  FATE_PAIR_MAX_DRAWS_FACTOR * MAX_PAIRS_PER_COMBINATION draws have been
+#  tried - a degenerate frame (e.g. only one lineage, or only one fate,
+#  left) can't fill a bucket no matter how many draws are tried.
+FATE_PAIR_MAX_DRAWS_FACTOR = 50
+
 #  parallel jobs for notebooks/02_relatedness_by_degree.ipynb's own
 #  (condition, feature, degree) combinations (cell 3's process_modality -
 #  each combination's find_relative_pairs/canonical_index_pairs/

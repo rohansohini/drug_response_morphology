@@ -216,3 +216,163 @@ def build_degree_result(condition: str, modality: str, feature: str, degree: int
         'observed_distances': observed_distances, 'null_distances': null_distances,
         'p_value': p_value, 'effect_size': effect_size,
     }
+
+
+##############################################################################
+# notebooks/03_fate_convergence.ipynb's own glue: cross-lineage, fate-
+# matched/mismatched pair selection (the opposite inclusion criterion
+# from notebook 02's within-lineage relative pairs) and its own
+# build_degree_result-reusing result builder.
+##############################################################################
+
+
+def sample_cross_lineage_fate_pairs(idx_list, lin_id_list, fate_list, n_target_per_bucket: int,
+                                     seed: int, max_draws_factor: int = 50) -> dict[str, list[tuple[int, int]]]:
+    '''
+    From one frame's own population, randomly draw DISTINCT cross-lineage
+    cell pairs (lin_id_a != lin_id_b), split into 'same_fate'
+    (fate_a == fate_b) and 'diff_fate' (fate_a != fate_b), each capped at
+    n_target_per_bucket.
+
+    Draws random POSITION pairs directly and discards a same-cell/same-
+    lineage/already-seen draw, rather than enumerating the full O(n^2)
+    cross product first and subsampling after (build_degree_result's own
+    approach above) - workable there only because find_relative_pairs'
+    own true relative-pair count is bounded by division events, not by
+    the full population size squared, which this frame's own cross
+    product would be.
+
+    Inputs:
+        idx_list, lin_id_list, fate_list: equal-length sequences, one
+            entry per cell in this frame's own population - idx_list's
+            values are distance-matrix indices, lin_id_list/fate_list the
+            SAME cell's own founding lineage id / eventual-fate subclass
+        n_target_per_bucket: how many pairs to try to fill EACH bucket with
+        seed: RNG seed
+        max_draws_factor: give up filling a bucket after
+            max_draws_factor * n_target_per_bucket total draws (a
+            degenerate population - e.g. only one lineage, or only one
+            fate, left at this frame - can't fill one or both buckets no
+            matter how many draws are tried)
+    Outputs:
+        {'same_fate': [(idx_a, idx_b), ...], 'diff_fate': [(idx_a, idx_b), ...]} -
+        either list may be shorter than n_target_per_bucket if the
+        population couldn't supply enough (checked by the caller against
+        config.MIN_PAIRS_PER_FRAME, same spirit as MIN_PAIRS_PER_DEGREE)
+    '''
+    n = len(idx_list)
+    assert n == len(lin_id_list) == len(fate_list), "idx_list/lin_id_list/fate_list must be the same length"
+
+    buckets: dict[str, list] = {'same_fate': [], 'diff_fate': []}
+    if n < 2:
+        return buckets
+    seen: dict[str, set] = {'same_fate': set(), 'diff_fate': set()}
+
+    idx_arr = np.asarray(idx_list)
+    rng = np.random.default_rng(seed)
+    max_total_draws = max_draws_factor * n_target_per_bucket
+    batch = max(n_target_per_bucket, 256)
+
+    draws_done = 0
+    while draws_done < max_total_draws and (
+            len(buckets['same_fate']) < n_target_per_bucket or len(buckets['diff_fate']) < n_target_per_bucket):
+        pos_a = rng.integers(0, n, size=batch)
+        pos_b = rng.integers(0, n, size=batch)
+        draws_done += batch
+        for a, b in zip(pos_a, pos_b):
+            if a == b or lin_id_list[a] == lin_id_list[b]:
+                continue
+            bucket = 'same_fate' if fate_list[a] == fate_list[b] else 'diff_fate'
+            if len(buckets[bucket]) >= n_target_per_bucket:
+                continue
+            idx_a, idx_b = int(idx_arr[a]), int(idx_arr[b])
+            key = (idx_a, idx_b) if idx_a < idx_b else (idx_b, idx_a)
+            if key in seen[bucket]:
+                continue
+            seen[bucket].add(key)
+            buckets[bucket].append((idx_a, idx_b))
+
+    return buckets
+
+
+def build_fate_canonical_pairs(idx_pairs: list[tuple[int, int]], frame: int,
+                                age_by_idx: dict[int, int], lin_id_by_idx: dict[int, object],
+                                ) -> list[tuple]:
+    '''
+    idx_pairs (from sample_cross_lineage_fate_pairs) -> the same 9-tuple
+    shape shared.lineage_tree.canonical_index_pairs produces:
+    (idx_a, idx_b, frame_a, frame_b, age_a, age_b, group_a, group_b,
+    cluster_id) - so shared.pair_similarity.pair_distance_permutation_test/
+    bootstrap_fold_change work completely unchanged.
+
+    frame_a == frame_b == frame (both cells of a pair here are drawn from
+    the SAME frame). group_a/group_b are always None: the null this
+    feeds is frame-AND-age-matched only, deliberately NOT fate-matched -
+    fate is exactly what this question tests, not a confound to control
+    away (contrast notebooks/02_relatedness_by_degree.ipynb's own
+    m_label-matched null, which exists for the opposite reason).
+
+    cluster_id (bootstrap_fold_change's own tree-resampling key - see
+    shared.pair_similarity._bootstrap_resampled_distances) is each pair's
+    own unordered (lin_id_a, lin_id_b) combination, encoded as one
+    string: a cross-lineage pair has no single shared lineage tree the
+    way a relative pair does, so pairs that happen to repeat the SAME two
+    lineages are at least kept together in one bootstrap draw, instead of
+    being treated as fully independent observations.
+
+    Inputs:
+        idx_pairs:     [(idx_a, idx_b), ...] - already cross-lineage
+        frame:         the frame these pairs were drawn from
+        age_by_idx, lin_id_by_idx: {distance-matrix index: value}, for
+            every cell in idx_pairs (e.g. shared.lineage_tree.build_age_by_cell /
+            build_group_by_cell(..., 'lin_id'), re-keyed by distance-
+            matrix index instead of (frame, pixel_id))
+    Outputs:
+        canonical_pairs: see shared.lineage_tree.canonical_index_pairs' own docstring
+    '''
+    canonical_pairs = []
+    for idx_a, idx_b in idx_pairs:
+        lin_a, lin_b = lin_id_by_idx[idx_a], lin_id_by_idx[idx_b]
+        cluster_id = f'{min(lin_a, lin_b)}_{max(lin_a, lin_b)}'
+        canonical_pairs.append((
+            idx_a, idx_b, frame, frame, age_by_idx[idx_a], age_by_idx[idx_b], None, None, cluster_id,
+        ))
+    return canonical_pairs
+
+
+def build_frame_fate_result(condition: str, modality: str, feature: str, frame: int, pair_type: str,
+                             canonical_pairs: list, min_pairs_per_frame: int,
+                             dist_matrix, pool_by_frame_and_age_dict: dict,
+                             n_null_per_pair: int, test_seed: int, n_bootstrap: int, bootstrap_seed: int,
+                             max_pairs: int, pair_sample_seed: int) -> dict:
+    '''
+    notebook 03's own counterpart to build_degree_result above: identical
+    skip-check/subsample/test/bootstrap logic, reused directly - `frame`
+    is passed through build_degree_result's own `degree` parameter,
+    which that function only ever carries straight into its output dict
+    and never uses for any decision (see its own docstring) - then
+    re-tagged as 'frame', with 'pair_type' ('same_fate'/'diff_fate')
+    added.
+
+    canonical_pairs here are already capped at (at most) max_pairs BY
+    CONSTRUCTION - sample_cross_lineage_fate_pairs draws directly up to
+    n_target_per_bucket == max_pairs, rather than enumerating every true
+    cross-lineage pair first and subsampling after - so
+    build_degree_result's own subsample step never actually triggers
+    here; max_pairs/pair_sample_seed are still passed through so this
+    call stays otherwise identical to build_degree_result's.
+
+    Inputs: see build_degree_result, plus frame/pair_type (tags carried
+            into the output dict, same role condition/modality/feature/
+            degree play there)
+    Outputs: build_degree_result's own output dict, with 'degree' renamed
+             to 'frame' and 'pair_type' added
+    '''
+    result = build_degree_result(
+        condition, modality, feature, frame, canonical_pairs, min_pairs_per_frame,
+        dist_matrix, pool_by_frame_and_age_dict, n_null_per_pair, test_seed, n_bootstrap, bootstrap_seed,
+        max_pairs, pair_sample_seed,
+    )
+    result['frame'] = result.pop('degree')
+    result['pair_type'] = pair_type
+    return result
