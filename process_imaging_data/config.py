@@ -35,6 +35,12 @@ DAY0_FRAMES = {
 #  Each condition's own slow-vs-fast proliferator k_label split. The
 #  upstream k-means clustering that produces k_label is fit independently
 #  per condition, so which cluster IDs mean "slow" vs "fast" can genuinely
+    'naive':                 {'slow': [1, 2], 'fast': [3, 4, 5, 6>
+    'vem_1uM':               {'slow': [1, 2], 'fast': [3, 4, 5, 6>
+    'vem_1uM_48hrsbefore':   {'slow': [1, 2], 'fast': [3, 4, 5, 6>
+    'vem_1uM_144hrsbefore':  {'slow': [1],    'fast': [2, 3, 4, 5>
+    'gem_2.5nM':             {'slow': [1, 2], 'fast': [3, 4, 5, 6>
+    'tram_6nM':              {'slow': [1],    'fast': [2, 3, 4, 5>
 #  differ condition to condition (and for a repeat run vs. its original -
 #  see REPEAT_CONDITIONS below). Every downstream analysis reads this one
 #  copy (via shared/classify.py's load_central_prolif_scheme()) instead of
@@ -45,12 +51,19 @@ DAY0_FRAMES = {
 #  true mapping (against that condition's own k-means fit) before
 #  trusting any result that depends on slow vs. fast classification.
 PROLIF_K_LABELS_BY_CONDITION = {
-    'naive':                {'slow': [1, 2], 'fast': [3, 4, 5, 6]},
-    'vem_1uM':               {'slow': [1, 2], 'fast': [3, 4, 5, 6]},
-    'vem_1uM_48hrsbefore':   {'slow': [1, 2], 'fast': [3, 4, 5, 6]},
-    'vem_1uM_144hrsbefore':  {'slow': [1, 2], 'fast': [3, 4, 5, 6]},
-    'gem_2.5nM':             {'slow': [1, 2], 'fast': [3, 4, 5, 6]},
-    'tram_6nM':              {'slow': [1, 2], 'fast': [3, 4, 5, 6]},
+    'naive':                        {'slow': [1, 2],    'fast': [3, 4, 5, 6]},
+    'naive_repeat':                 {'slow': [1, 2],    'fast': [3, 4, 5, 6]},
+    'vem_1uM':                      {'slow': [1, 2],    'fast': [3, 4, 5, 6]},
+    'vem_1uM_repeat':               {'slow': [1, 2, 3], 'fast': [4, 5, 6]},
+    'vem_1uM_48hrsbefore':          {'slow': [1, 2],    'fast': [3, 4, 5, 6]},
+    'vem_1uM_48hrsbefore_repeat':   {'slow': [1, 2],    'fast': [3, 4, 5, 6]},
+    'vem_1uM_144hrsbefore':         {'slow': [1],       'fast': [2, 3, 4, 5, 6]},
+    'vem_1uM_144hrsbefore_repeat':  {'slow': [1],       'fast': [2, 3, 4, 5, 6]},
+    'gem_2.5nM':                    {'slow': [1, 2],    'fast': [3, 4, 5, 6]},
+    'gem_2.5nM_repeat':             {'slow': [1],       'fast': [2, 3, 4, 5, 6]},
+    'tram_6nM':                     {'slow': [1],       'fast': [2, 3, 4, 5, 6]},
+    'tram_6nM_repeat':              {'slow': [1, 2],    'fast': [3, 4, 5, 6]},
+
 }
 
 #  Repeat experiments: list a condition here once its own
@@ -61,7 +74,7 @@ PROLIF_K_LABELS_BY_CONDITION = {
 #  entry above too, e.g.:
 #    PROLIF_K_LABELS_BY_CONDITION['vem_1uM_144hrsbefore_repeat'] = {'slow': [...], 'fast': [...]}
 #  (the loop below fails loudly if you forget).
-REPEAT_CONDITIONS = []   # e.g. ['vem_1uM_144hrsbefore'] once that folder exists
+REPEAT_CONDITIONS = ['naive', 'vem_1uM', 'vem_uM_48hrsbefore', 'vem_1uM_144hrsbefore', 'gem_2.5nM', 'tram_6nM']   # e.g. ['vem_1uM_144hrsbefore'] once that folder exists
 
 # ============================================================
 #  Below this line: derived from the above - no need to edit by hand.
