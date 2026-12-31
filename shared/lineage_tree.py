@@ -226,6 +226,31 @@ def find_cousin_pairs(segments: list[Segment]) -> list[tuple[Segment, Segment]]:
     return find_relative_pairs(segments, degree=2)
 
 
+def find_parent_child_pairs(segments: list[Segment]) -> list[tuple[Segment, Segment]]:
+    '''
+    Every (parent, child) pair from a division - the dividing segment
+    paired separately with EACH of its two daughters (two pairs per
+    division, not one, the same one-division-worth-of-pairs convention
+    find_sister_pairs uses - except here the parent is kept on its own
+    side rather than paired against itself). Unlike every find_*_pairs
+    above, this is a one-generation-apart relationship, not a
+    same-generation one - see canonical_parent_child_index_pairs for the
+    null-matching convention that difference requires.
+
+    Inputs:
+        segments: from build_segments
+    Outputs:
+        pairs: [(parent, left_child), (parent, right_child), ...]
+    '''
+    pairs = []
+    for s in segments:
+        if s.left_child is None or s.right_child is None:
+            continue
+        pairs.append((s, s.left_child))
+        pairs.append((s, s.right_child))
+    return pairs
+
+
 def observations_in_range(segment: Segment, frame_range: tuple[int, int], label_to_index: dict) -> list[int]:
     '''
     A segment's own (frame, pixel_id) observations, restricted to a
@@ -321,11 +346,15 @@ def build_group_by_cell(df: pd.DataFrame, column: str) -> dict[tuple[int, int], 
 
 
 def canonical_pair_observation(segment: Segment, frame_range: tuple[int, int], label_to_index: dict,
-                                group_by_cell: dict | None = None):
+                                group_by_cell: dict | None = None, use_latest: bool = False):
     '''
     This segment's own EARLIEST surviving (frame, age, group,
     distance-matrix index) observation within frame_range - or None if
-    it has no surviving observation in range at all.
+    it has no surviving observation in range at all. With use_latest=True,
+    returns its LATEST surviving observation instead (e.g. a mother's own
+    last tracked frame before dividing, for canonical_parent_child_index_pairs -
+    every other caller here wants the earliest, the shared convention
+    every same-generation relative pair below relies on).
 
     "age" is how many frames old this physical cell is AT that
     observation, counted from its own birth (segment.observations[0][0]
@@ -355,12 +384,15 @@ def canonical_pair_observation(segment: Segment, frame_range: tuple[int, int], l
                        build_group_by_cell - every (frame, pixel_id) in
                        label_to_index must have an entry here too (same
                        requirement as age_by_cell), if given
+        use_latest:    False (default): earliest surviving observation.
+                       True: latest surviving observation instead.
     Outputs:
         (frame, age, group, index), or None if nothing in segment.observations survives
     '''
     lo, hi = frame_range
     birth_frame = segment.observations[0][0]
-    for frame, pixel_id in segment.observations:
+    observations = reversed(segment.observations) if use_latest else segment.observations
+    for frame, pixel_id in observations:
         if lo <= frame <= hi and (frame, pixel_id) in label_to_index:
             cell = (frame, pixel_id)
             group = group_by_cell[cell] if group_by_cell is not None else None
@@ -455,6 +487,54 @@ def canonical_index_pairs(pairs: list[tuple[Segment, Segment]], frame_range: tup
         frame_b, age_b, group_b, idx_b = obs_b
         assert segment_a.lin_id == segment_b.lin_id, "a relative pair must never cross between two different lin_ids"
         index_pairs.append((idx_a, idx_b, frame_a, frame_b, age_a, age_b, group_a, group_b, segment_a.lin_id))
+    return index_pairs
+
+
+def canonical_parent_child_index_pairs(pairs: list[tuple[Segment, Segment]], frame_range: tuple[int, int],
+                                        label_to_index: dict, group_by_cell: dict | None = None,
+                                        ) -> list[tuple[int, int, int, int, int, int, object, object, int]]:
+    '''
+    Same output shape as canonical_index_pairs, but for PARENT-CHILD
+    pairs (from find_parent_child_pairs). Every same-generation relative
+    pair above collapses BOTH sides to their own earliest surviving
+    observation, since the two sides are meant to be compared at a
+    shared frame (e.g. right at a division, age 0 for both). A
+    parent-child pair is inherently cross-frame instead - a mother's
+    morphology is only meaningful right before SHE divides, not right
+    after - so side A (the parent) here takes its own LATEST surviving
+    observation in frame_range instead (its last tracked frame before
+    dividing), while side B (the child) still takes its own earliest, same
+    as every other relationship.
+
+    This still plugs straight into pair_distance_permutation_test/
+    bootstrap_fold_change unchanged: those already draw each side's own
+    null from its own (frame, age, group) bucket independently, which
+    already handles two sides landing in different buckets (e.g. cousins
+    whose parents divided at different frames) - a parent and child
+    simply always differ on both frame and age, not just sometimes. See
+    tests/shared/test_lineage_tree.py's cross-frame bias check for
+    confirmation this introduces no spurious signal on its own.
+
+    Inputs:
+        pairs:          [(parent_segment, child_segment), ...] - e.g. from find_parent_child_pairs
+        frame_range:    (lo, hi) frame numbers, inclusive
+        label_to_index: see observations_in_range
+        group_by_cell:  optional, see canonical_pair_observation
+    Outputs:
+        index_pairs: [(index_parent, index_child, frame_parent, frame_child,
+                     age_parent, age_child, group_parent, group_child, lin_id), ...]
+    '''
+    index_pairs = []
+    for parent_segment, child_segment in pairs:
+        obs_parent = canonical_pair_observation(parent_segment, frame_range, label_to_index, group_by_cell, use_latest=True)
+        obs_child  = canonical_pair_observation(child_segment, frame_range, label_to_index, group_by_cell, use_latest=False)
+        if obs_parent is None or obs_child is None:
+            continue
+        frame_parent, age_parent, group_parent, idx_parent = obs_parent
+        frame_child, age_child, group_child, idx_child = obs_child
+        assert parent_segment.lin_id == child_segment.lin_id, "a parent-child pair must never cross between two different lin_ids"
+        index_pairs.append((idx_parent, idx_child, frame_parent, frame_child, age_parent, age_child,
+                             group_parent, group_child, parent_segment.lin_id))
     return index_pairs
 
 

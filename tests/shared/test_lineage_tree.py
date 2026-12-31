@@ -4,15 +4,17 @@ Run directly: python3 tests/shared/test_lineage_tree.py
 import os
 import sys
 
+import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 from shared.lineage_tree import (
-    build_segments, find_sister_pairs, find_cousin_pairs, find_relative_pairs,
+    build_segments, find_sister_pairs, find_cousin_pairs, find_relative_pairs, find_parent_child_pairs,
     observations_in_range, real_index_pairs, pool_in_range,
-    canonical_pair_observation, canonical_index_pairs,
+    canonical_pair_observation, canonical_index_pairs, canonical_parent_child_index_pairs,
     build_age_by_cell, pool_by_frame_and_age, build_group_by_cell,
 )
+from shared.pair_similarity import pair_distance_permutation_test, bootstrap_fold_change
 
 
 def make_df(rows):
@@ -255,6 +257,63 @@ def test_find_relative_pairs_rejects_degree_below_1():
     raise AssertionError("expected find_relative_pairs to raise on degree=0")
 
 
+def test_find_parent_child_pairs_one_division_produces_two_pairs():
+    # mother (frames 1-2) divides at frame 3 into daughters A and B - this
+    # must yield (mother, A) AND (mother, B), not just one pair the way
+    # find_sister_pairs would (sisters pair the two daughters with EACH
+    # OTHER; parent-child keeps the mother on her own side, against each
+    # daughter separately)
+    df = make_df([
+        (1, 1, 100, 0,   1),
+        (1, 2, 101, 100, 1),
+        (1, 3, 102, 101, 10),   # daughter A
+        (1, 3, 103, 101, 11),   # daughter B
+    ])
+    segments = build_segments(df)
+    mother = next(s for s in segments if s.observations[0] == (1, 1))
+
+    pairs = find_parent_child_pairs(segments)
+    assert len(pairs) == 2, f"expected 2 parent-child pairs (mother-A, mother-B), got {len(pairs)}"
+    assert {p[0] for p in pairs} == {mother}, "both pairs must have the SAME parent segment on side A"
+    child_obs = {p[1].observations[0] for p in pairs}
+    assert child_obs == {(3, 10), (3, 11)}
+    print("PASS: a single division produces exactly 2 parent-child pairs, one per daughter, both against the same mother")
+
+
+def test_find_parent_child_pairs_chain_of_multiple_divisions():
+    # root divides at frame 2 into L/R; L divides again at frame 4 into
+    # L1/L2 - 2 divisions total, so 4 parent-child pairs total (root-L,
+    # root-R, L-L1, L-L2), each parent paired only with its OWN children
+    df = make_df([
+        (1, 1, 1, 0, 1),
+        (1, 2, 2, 1, 1), (1, 2, 3, 1, 2),       # L, R (root's division)
+        (1, 3, 4, 2, 1),                        # L continues
+        (1, 4, 5, 4, 10), (1, 4, 6, 4, 11),     # L1, L2 (L's division)
+    ])
+    segments = build_segments(df)
+    pairs = find_parent_child_pairs(segments)
+    assert len(pairs) == 4, f"expected 4 parent-child pairs across 2 divisions, got {len(pairs)}"
+
+    obs_pairs = {(p[0].observations[0], p[1].observations[0]) for p in pairs}
+    expected = {
+        ((1, 1), (2, 1)), ((1, 1), (2, 2)),     # root's division -> L, R
+        ((2, 1), (4, 10)), ((2, 1), (4, 11)),   # L's division -> L1, L2
+    }
+    assert obs_pairs == expected, f"got {obs_pairs}"
+    print("PASS: a chain of multiple divisions produces one parent-child pair per (division, daughter) combination, each parent paired only with its own children")
+
+
+def test_find_parent_child_pairs_no_division_returns_nothing():
+    df = make_df([
+        (1, 1, 100, 0,   1),
+        (1, 2, 101, 100, 1),
+        (1, 3, 102, 101, 1),
+    ])
+    segments = build_segments(df)
+    assert find_parent_child_pairs(segments) == [], "a lineage that never divides must produce no parent-child pairs at all"
+    print("PASS: a lineage with no division produces no parent-child pairs")
+
+
 def test_observations_in_range_filters_by_frame_and_cajal_survival():
     segment = build_segments(make_df([(1, 1, 1, 0, 1), (1, 2, 2, 1, 1), (1, 3, 3, 2, 1)]))[0]
     # frame 3's observation never made it into label_to_index (e.g. it
@@ -350,6 +409,144 @@ def test_canonical_pair_observation_age_is_zero_right_at_birth():
     # if frame 2 weren't available, the earliest surviving frame (3) is age 1, not 0
     assert canonical_pair_observation(a, (3, 3), label_to_index)[:2] == (3, 1)
     print("PASS: a cell's age is 0 right at its own birth frame, and counts up from there")
+
+
+def test_canonical_pair_observation_picks_the_latest_surviving_frame_when_requested():
+    df = make_df([
+        (1, 1, 1, 0, 1),
+        (1, 2, 2, 1, 1), (1, 3, 3, 2, 1), (1, 4, 4, 3, 1),   # one continuing segment, frames 1-4
+    ])
+    segment = build_segments(df)[0]
+
+    # frame 4 missing from label_to_index - the latest SURVIVING frame is
+    # 3, not 4 (never embedded) or 2 (not latest). Birth frame is 1, so
+    # age at frame 3 is 2 - same age canonical_pair_observation's own
+    # earliest-frame test gets for this same segment/range, since it's
+    # the same (frame, age) pair, just reached from the other end.
+    label_to_index = {(1, 1): 0, (2, 1): 1, (3, 1): 2}
+    assert canonical_pair_observation(segment, (1, 4), label_to_index, use_latest=True) == (3, 2, None, 2)
+
+    # nothing survives in range at all
+    assert canonical_pair_observation(segment, (10, 20), label_to_index, use_latest=True) is None
+    print("PASS: canonical_pair_observation picks the latest surviving frame when use_latest=True")
+
+
+def test_canonical_parent_child_index_pairs_uses_parents_latest_and_childs_earliest():
+    # mother tracked at frames 1-2, divides at frame 3 into daughters A, B
+    # (each then tracked on into frame 4). The parent-child pair must use
+    # the MOTHER's own LATEST frame (2, her last frame before dividing),
+    # not her earliest (1) - and the CHILD's own EARLIEST frame (3, right
+    # after birth), not its latest (4) - a deliberately cross-frame pair,
+    # unlike every same-generation relative pair's shared-frame convention.
+    df = make_df([
+        (1, 1, 100, 0,   1),
+        (1, 2, 101, 100, 1),
+        (1, 3, 102, 101, 10), (1, 4, 104, 102, 10),   # daughter A, frames 3-4
+        (1, 3, 103, 101, 11), (1, 4, 105, 103, 11),   # daughter B, frames 3-4
+    ])
+    segments = build_segments(df)
+    pairs = find_parent_child_pairs(segments)
+    assert len(pairs) == 2
+
+    label_to_index = {(1, 1): 0, (2, 1): 1, (3, 10): 2, (4, 10): 3, (3, 11): 4, (4, 11): 5}
+    canonical_pairs = canonical_parent_child_index_pairs(pairs, (1, 4), label_to_index)
+    assert len(canonical_pairs) == 2
+
+    for idx_parent, idx_child, frame_parent, frame_child, age_parent, age_child, *_ in canonical_pairs:
+        assert frame_parent == 2, f"parent side must use her latest frame (2), got {frame_parent}"
+        assert idx_parent == 1
+        assert age_parent == 1, "mother's age at her own last frame (2), born at frame 1"
+        assert frame_child == 3, f"child side must use its earliest frame (3), got {frame_child}"
+        assert age_child == 0, "a daughter's age right at her own birth frame is 0"
+    print("PASS: canonical_parent_child_index_pairs uses the parent's own latest surviving frame and the child's own earliest")
+
+
+def test_canonical_parent_child_index_pairs_drops_a_pair_missing_either_side():
+    df = make_df([
+        (1, 1, 100, 0,   1),
+        (1, 2, 101, 100, 1),
+        (1, 3, 102, 101, 10), (1, 3, 103, 101, 11),
+    ])
+    segments = build_segments(df)
+    pairs = find_parent_child_pairs(segments)
+
+    label_to_index = {(2, 1): 0}   # only the mother's observation survived, no daughter
+    assert canonical_parent_child_index_pairs(pairs, (1, 3), label_to_index) == []
+    print("PASS: canonical_parent_child_index_pairs drops a pair with no surviving observation on one side")
+
+
+def test_parent_child_pairs_with_no_real_effect_show_no_spurious_signal():
+    # bias check for the cross-frame null-matching design: a parent-child
+    # pair's own two sides ALWAYS land in different (frame, age) buckets
+    # (the mother's last frame vs. the daughter's first), unlike a sister
+    # pair's usually-shared one - this confirms that mismatch alone, with
+    # ZERO real inherited similarity anywhere, does not produce a
+    # spurious "pairs are more alike than random" result. 30 independent
+    # lineages, each one division (root at frame 1 -> 2 daughters at
+    # frame 2) - 60 real parent-child pairs total, fed through the exact
+    # same find_parent_child_pairs/canonical_parent_child_index_pairs path
+    # production code uses, against a distance matrix with NO special
+    # closeness planted anywhere (every distance is independently drawn
+    # from the same distribution, root-daughter included).
+    rows = []
+    node_id = 1   # starts at 1, not 0 - node_id 0 is pred_node_id's own "no predecessor" sentinel
+    for lin_id in range(30):
+        rows.append((lin_id, 1, node_id, 0, lin_id * 10))
+        root_node = node_id
+        node_id += 1
+        rows.append((lin_id, 2, node_id, root_node, lin_id * 10 + 1))
+        node_id += 1
+        rows.append((lin_id, 2, node_id, root_node, lin_id * 10 + 2))
+        node_id += 1
+    df = make_df(rows)
+    segments = build_segments(df)
+    pairs = find_parent_child_pairs(segments)
+    assert len(pairs) == 60, f"expected 2 parent-child pairs x 30 independent lineages, got {len(pairs)}"
+
+    # index 0-29: the 30 roots (frame 1, age 0); index 30-89: the 60
+    # daughters (frame 2, age 0) - built straight from each lineage's own
+    # root/daughter pixel_ids above, in the same order rows was built
+    label_to_index = {}
+    for lin_id in range(30):
+        label_to_index[(1, lin_id * 10)] = lin_id
+        label_to_index[(2, lin_id * 10 + 1)] = 30 + 2 * lin_id
+        label_to_index[(2, lin_id * 10 + 2)] = 30 + 2 * lin_id + 1
+
+    n = 90
+    pool_by_frame_and_age_dict = {(1, 0, None): list(range(30)), (2, 0, None): list(range(30, 90))}
+    canonical_pairs = canonical_parent_child_index_pairs(pairs, (1, 2), label_to_index)
+    assert len(canonical_pairs) == 60
+
+    # a single random draw's own p-value/effect size is itself noisy under
+    # a true null (p is uniform[0,1] by construction, however large the
+    # sample) - a systematic bias from the frame/age mismatch alone would
+    # instead show up as the AVERAGE effect size across many independent
+    # distance-matrix draws drifting away from 0, which pure sampling
+    # noise would not do
+    effect_sizes = []
+    for seed in range(30):
+        rng = np.random.default_rng(seed)
+        dist = rng.random((n, n)) + 1.0   # every distance (root-root, root-daughter, daughter-daughter alike) from the SAME distribution
+        dist = (dist + dist.T) / 2
+        np.fill_diagonal(dist, 0)
+        _, _, _, effect_size = pair_distance_permutation_test(
+            dist, canonical_pairs, pool_by_frame_and_age_dict, n_null_per_pair=200, seed=11,
+        )
+        effect_sizes.append(effect_size)
+    mean_effect_size = np.mean(effect_sizes)
+    assert abs(mean_effect_size) < 0.08, (
+        f"expected the mean effect size across 30 independent no-real-effect draws to be near 0 (no "
+        f"systematic bias from the parent/child frame/age mismatch alone), got {mean_effect_size:.3f}"
+    )
+
+    rng = np.random.default_rng(0)
+    dist = rng.random((n, n)) + 1.0
+    dist = (dist + dist.T) / 2
+    np.fill_diagonal(dist, 0)
+    fold = bootstrap_fold_change(dist, canonical_pairs, pool_by_frame_and_age_dict, n_null_per_pair=100, n_bootstrap=500, seed=12)
+    ci_low, ci_high = np.percentile(fold, [2.5, 97.5])
+    assert ci_low < 1.0 < ci_high, f"expected the fold-change CI to span 1 (no effect), got [{ci_low}, {ci_high}]"
+    print("PASS: parent-child pairs with no real effect show no systematic spurious signal from their inherent frame/age mismatch alone")
 
 
 def test_canonical_index_pairs_collapses_each_relationship_to_one_observation():
@@ -529,12 +726,19 @@ if __name__ == '__main__':
     test_find_relative_pairs_degree_1_and_2_match_find_sister_and_cousin_pairs()
     test_find_relative_pairs_degree_3_finds_second_cousins()
     test_find_relative_pairs_rejects_degree_below_1()
+    test_find_parent_child_pairs_one_division_produces_two_pairs()
+    test_find_parent_child_pairs_chain_of_multiple_divisions()
+    test_find_parent_child_pairs_no_division_returns_nothing()
     test_observations_in_range_filters_by_frame_and_cajal_survival()
     test_real_index_pairs_cross_combines_surviving_observations_on_both_sides()
     test_pool_in_range_filters_by_frame_only()
     test_canonical_pair_observation_picks_the_earliest_surviving_frame()
     test_canonical_pair_observation_age_is_zero_right_at_birth()
     test_canonical_pair_observation_includes_its_own_group_when_given()
+    test_canonical_pair_observation_picks_the_latest_surviving_frame_when_requested()
+    test_canonical_parent_child_index_pairs_uses_parents_latest_and_childs_earliest()
+    test_canonical_parent_child_index_pairs_drops_a_pair_missing_either_side()
+    test_parent_child_pairs_with_no_real_effect_show_no_spurious_signal()
     test_canonical_index_pairs_collapses_each_relationship_to_one_observation()
     test_canonical_index_pairs_includes_each_sides_own_group_when_given()
     test_canonical_index_pairs_drops_a_pair_missing_either_side()
