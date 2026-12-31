@@ -65,11 +65,13 @@ values once (`load_all_founder_values`), then:
    SEM. `naive`/`naive_repeat` share one color, `vem_1uM`/`vem_1uM_repeat` share another; a repeat's own bar is
    hatched so a reproducibility check is visually immediate. Saved to `output/plots/{feature}_by_fate_founders.png`.
 
-Run directly - this only reads already-computed CSVs and does lightweight pandas/scipy work, no SLURM job needed:
+This only reads already-computed CSVs and does lightweight pandas/scipy work - cheap enough to run directly on
+a login node, but a `slurm_submit.sh` is included too for consistency with every other analysis in this repo:
 
 ```bash
 cd analyses/07_shape_by_fate_founders
 python3 main.py
+# or: sbatch slurm_submit.sh
 ```
 
 ---
