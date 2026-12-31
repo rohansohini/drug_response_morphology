@@ -1,3 +1,6 @@
+import importlib.util
+import os
+
 import numpy as np
 import pandas as pd
 
@@ -91,3 +94,47 @@ def resolve_prolif_k_labels(scheme_by_condition: dict, condition: str) -> tuple[
     )
 
     return slow_k_labels, fast_k_labels
+
+
+def load_central_prolif_scheme() -> dict:
+    '''
+    Load process_imaging_data/config.py's PROLIF_K_LABELS_BY_CONDITION -
+    the one central, canonical-condition-name-keyed source of truth for
+    every analysis's slow/fast proliferator k_label scheme (see that
+    file's own comment on PROLIF_K_LABELS_BY_CONDITION, and the repeat-
+    condition safety assert right below it).
+
+    This is loaded by FILE PATH, via importlib, rather than a plain
+    `import config` from process_imaging_data/'s own directory - every
+    analysis's own config.py also does `import config` (relying on its
+    own cwd being that analysis's directory), and Python caches modules
+    in sys.modules by their bare name. A plain `import config` here
+    would silently return whichever 'config' module got imported FIRST
+    in the process (typically the calling analysis's own config.py, not
+    process_imaging_data's) - confirmed directly by simulating this
+    exact collision, not just a theoretical concern. Loading
+    process_imaging_data/config.py under its own distinct module name
+    ('process_imaging_data_config') sidesteps that collision entirely:
+    it's a genuinely separate module object no matter what's already in
+    sys.modules under the name 'config'.
+
+    process_imaging_data/ is resolved as a fixed sibling of shared/ (this
+    file's own directory) at the repo root - not relative to the
+    caller's cwd, which varies per analysis - matching the
+    `ANALYSIS_DIR = os.path.dirname(os.path.abspath(__file__))`
+    re-anchoring pattern already used by every analysis's own
+    main.py/config.py.
+
+    Outputs:
+        a fresh copy of process_imaging_data/config.py's
+        PROLIF_K_LABELS_BY_CONDITION dict: {condition: {'slow': [...], 'fast': [...]}}
+    '''
+    shared_dir = os.path.dirname(os.path.abspath(__file__))
+    repo_root  = os.path.abspath(os.path.join(shared_dir, '..'))
+    config_path = os.path.join(repo_root, 'process_imaging_data', 'config.py')
+
+    spec = importlib.util.spec_from_file_location('process_imaging_data_config', config_path)
+    pid_config = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pid_config)
+
+    return pid_config.PROLIF_K_LABELS_BY_CONDITION

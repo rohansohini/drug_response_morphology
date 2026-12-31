@@ -9,6 +9,7 @@ _THIS_DIR  = os.path.dirname(os.path.abspath(__file__))
 _REPO_ROOT = os.path.abspath(os.path.join(_THIS_DIR, '..', '..'))
 sys.path.insert(0, _REPO_ROOT)
 from shared.repeat_mode import repeat_drug, repeat_output_dir
+from shared.classify import load_central_prolif_scheme
 
 ###### These datasets
 #  Same question, asked at two different pre-treatment durations:
@@ -99,17 +100,19 @@ PROLIF_M_LABEL     = 3
 #  which numeric k_label values mean 'slow' vs 'fast' isn't guaranteed
 #  stable across the '48hr'/'144hr' conditions - or even across a repeat
 #  run of a condition vs. its original run (see shared/repeat_mode.py).
-#  Keyed by this analysis's own CONDITIONS key ('48hr'/'144hr') so each
-#  gets its own scheme - see shared/classify.py's
-#  resolve_prolif_k_labels(). The values below are copied from this
-#  repo's old flat scheme as a placeholder - CONFIRM each condition's
-#  own true mapping (e.g. against that condition's own k-means fit /
-#  whoever set up the clustering) before trusting results that depend on
-#  slow vs. fast proliferator classification.
-PROLIF_K_LABELS_BY_CONDITION = {
-    '48hr':  {'slow': [1, 2], 'fast': [3, 4, 5, 6]},
-    '144hr': {'slow': [1, 2], 'fast': [3, 4, 5, 6]},
-}
+#  The SAME condition (e.g. vem_1uM_144hrsbefore) can also be used by
+#  more than one analysis (analyses/06_basic_shape_features also uses
+#  it) - rather than each analysis keeping its own independently-
+#  editable copy of that condition's scheme (which nothing would keep in
+#  sync), this is loaded from process_imaging_data/config.py's own
+#  PROLIF_K_LABELS_BY_CONDITION, the one central place every analysis
+#  reads it from - see shared/classify.py's load_central_prolif_scheme().
+#  NOTE: this dict is keyed by CANONICAL condition name
+#  (vem_1uM_48hrsbefore/vem_1uM_144hrsbefore - i.e. CONDITIONS[...]['drug'],
+#  not CONDITIONS's own '48hr'/'144hr' keys) - every call site must look
+#  up a condition's own 'drug' value, not this analysis's local
+#  CONDITIONS key, via shared/classify.py's resolve_prolif_k_labels().
+PROLIF_K_LABELS_BY_CONDITION = load_central_prolif_scheme()
 
 #  each condition gets its own output subtree (masks/CAJAL distances can't
 #  be mixed across datasets) - output/48hr/..., output/144hr/...

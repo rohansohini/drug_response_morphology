@@ -44,6 +44,35 @@ DAY0_FRAMES = {
 }
 
 ##############################################################
+# PROLIF_K_LABELS_BY_CONDITION — this is the one central place every
+# downstream analysis's own config.py reads its slow-vs-fast
+# proliferator k_label scheme from (via shared/classify.py's
+# load_central_prolif_scheme()), keyed by the SAME canonical condition
+# names as DRUG_DIRS/DAY0_FRAMES above. process_imaging_data itself
+# never computes a subclass (it only ever writes raw m_label/k_label,
+# see main.py) - this dict has zero effect on anything process_imaging_data
+# does; it's registered here purely so the same condition's scheme can't
+# silently drift into two different copies across the analyses that
+# happen to share it (e.g. analyses/01_naive_vs_vem and
+# analyses/05_vem_full_timecourse both use 'vem_1uM').
+#
+# The values below are placeholders, copied from this repo's old flat
+# scheme - CONFIRM each condition's own true mapping (e.g. against that
+# condition's own k-means fit / whoever set up the clustering) before
+# trusting results that depend on slow vs. fast proliferator
+# classification.
+##############################################################
+
+PROLIF_K_LABELS_BY_CONDITION = {
+    'naive':                {'slow': [1, 2], 'fast': [3, 4, 5, 6]},
+    'vem_1uM':               {'slow': [1, 2], 'fast': [3, 4, 5, 6]},
+    'vem_1uM_48hrsbefore':   {'slow': [1, 2], 'fast': [3, 4, 5, 6]},
+    'vem_1uM_144hrsbefore':  {'slow': [1, 2], 'fast': [3, 4, 5, 6]},
+    'gem_2.5nM':             {'slow': [1, 2], 'fast': [3, 4, 5, 6]},
+    'tram_6nM':              {'slow': [1, 2], 'fast': [3, 4, 5, 6]},
+}
+
+##############################################################
 # REPEAT_CONDITIONS — repeat experiments, labeled identically to their
 # original condition plus the suffix '_repeat' (both the raw folder
 # name AND this list's own entries use the ORIGINAL, un-suffixed
@@ -56,11 +85,31 @@ DAY0_FRAMES = {
 ##############################################################
 
 REPEAT_CONDITIONS = []   # e.g. ['vem_1uM_144hrsbefore'] once that folder exists
+# once a real entry is added above, PROLIF_K_LABELS_BY_CONDITION also
+# needs its own explicit '{condition}_repeat' entry (see the assert
+# below) - e.g.:
+#   PROLIF_K_LABELS_BY_CONDITION['vem_1uM_144hrsbefore_repeat'] = {'slow': [...], 'fast': [...]}
 
 for _drug in REPEAT_CONDITIONS:
     assert _drug in DRUG_DIRS, f"REPEAT_CONDITIONS entry {_drug!r} isn't itself a registered condition in DRUG_DIRS"
     DRUG_DIRS[f'{_drug}_repeat']   = f'{DRUG_DIRS[_drug]}_repeat'
     DAY0_FRAMES[f'{_drug}_repeat'] = DAY0_FRAMES[_drug]
+    # UNLIKE DRUG_DIRS/DAY0_FRAMES just above, a repeat's slow/fast
+    # k_label scheme is NOT derived from its original's - the upstream
+    # k-means clustering that produces k_label is refit independently
+    # for a repeat run, and its slow/fast cluster-ID mapping can
+    # genuinely differ from the original run's (confirmed directly).
+    # Silently copying the original's scheme here would risk applying
+    # the wrong slow/fast split to an entire repeat experiment's cells
+    # without anyone noticing - so this requires an explicit, separate
+    # '{condition}_repeat' entry above instead, and fails loudly if one
+    # is missing rather than falling back to the original's scheme.
+    assert f'{_drug}_repeat' in PROLIF_K_LABELS_BY_CONDITION, (
+        f"REPEAT_CONDITIONS entry {_drug!r} has no explicit {_drug + '_repeat'!r} entry in "
+        f"PROLIF_K_LABELS_BY_CONDITION - a repeat run's k-means clustering is refit independently, "
+        f"so its slow/fast scheme can differ from the original's and must be confirmed and added "
+        f"explicitly, not copied"
+    )
 
 ##############################################################
 

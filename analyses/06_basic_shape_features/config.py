@@ -9,6 +9,7 @@ _THIS_DIR  = os.path.dirname(os.path.abspath(__file__))
 _REPO_ROOT = os.path.abspath(os.path.join(_THIS_DIR, '..', '..'))
 sys.path.insert(0, _REPO_ROOT)
 from shared.repeat_mode import repeat_drug, repeat_output_dir
+from shared.classify import load_central_prolif_scheme
 
 ###### Three conditions, three DIFFERENT roles
 #  This is an EXPLORATORY analysis (see README.md): instead of CAJAL's
@@ -130,18 +131,18 @@ PROLIF_M_LABEL     = 3
 #  that k-means clustering is fit INDEPENDENTLY per raw experiment, so
 #  which numeric k_label values mean 'slow' vs 'fast' isn't guaranteed
 #  stable across conditions, or even across a repeat run of a condition
-#  vs. its original run (see shared/repeat_mode.py). Keyed by condition
-#  so each gets its own scheme - see shared/classify.py's
-#  resolve_prolif_k_labels(). Only PRETREATMENT_CONDITION actually needs
-#  a slow/fast scheme (Analysis 1 above) - naive/vem_1uM only use raw
-#  m_label (Analysis 2), never a derived subclass. The value below is
-#  copied from this repo's old flat scheme as a placeholder - CONFIRM
-#  this condition's own true mapping (e.g. against its own k-means fit /
-#  whoever set up the clustering) before trusting results that depend on
-#  slow vs. fast proliferator classification.
-PROLIF_K_LABELS_BY_CONDITION = {
-    PRETREATMENT_CONDITION: {'slow': [1, 2], 'fast': [3, 4, 5, 6]},
-}
+#  vs. its original run (see shared/repeat_mode.py). Only
+#  PRETREATMENT_CONDITION actually needs a slow/fast scheme (Analysis 1
+#  above) - naive/vem_1uM only use raw m_label (Analysis 2), never a
+#  derived subclass. The SAME condition (vem_1uM_144hrsbefore) is also
+#  used by analyses/03_vem_pretreatment - rather than each analysis
+#  keeping its own independently-editable copy of that condition's
+#  scheme (which nothing would keep in sync), this is loaded from
+#  process_imaging_data/config.py's own PROLIF_K_LABELS_BY_CONDITION,
+#  the one central place every analysis reads it from - see
+#  shared/classify.py's load_central_prolif_scheme()/
+#  resolve_prolif_k_labels().
+PROLIF_K_LABELS_BY_CONDITION = load_central_prolif_scheme()
 
 #  each condition gets its own output subtree - output/vem_1uM_144hrsbefore/,
 #  output/naive/, output/vem_1uM/. repeat_output_dir() redirects this to a
