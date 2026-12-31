@@ -37,7 +37,18 @@ for condition in CONDITIONS:
         full_metadata, dying_m_label=config.DYING_M_LABEL, persisting_m_label=config.PERSISTING_M_LABEL,
         prolif_m_label=config.PROLIF_M_LABEL, slow_k_labels=slow_k_labels, fast_k_labels=fast_k_labels,
     ))
-    subclass_by_frame_pixel = full_metadata.set_index(['frame', 'pixel_id'])['subclass']
+    # pixel_id isn't guaranteed unique within a frame for a row whose own
+    # mask was ambiguous (build_masks.py's 'pixel_dup' failure reason) -
+    # such a row never has a usable, attributable mask/area anyway (it's
+    # never in nuc_features either, which is extracted straight from the
+    # mask), so restricting to has_mask=True here only drops rows that
+    # couldn't contribute an area value regardless.
+    subclass_lookup = full_metadata[full_metadata['has_mask']]
+    subclass_by_frame_pixel = subclass_lookup.set_index(['frame', 'pixel_id'])['subclass']
+    assert subclass_by_frame_pixel.index.is_unique, (
+        f"{condition}: subclass lookup still has duplicate (frame, pixel_id) rows after "
+        f"restricting to has_mask=True - investigate before trusting this lookup"
+    )
 
     # the raw per-frame rows above are NOT independent observations: the
     # same physical nucleus is tracked across many consecutive frames, so
