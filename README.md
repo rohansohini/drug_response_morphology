@@ -40,6 +40,10 @@ Runs CAJAL on `vem_1uM` alone, across its entire available timecourse (not just 
 
 **Exploratory** - asks the same two questions as `vem_pretreatment` (does pre-treatment shape predict fate?) and `vem_144hr_lineage_relatedness` (does relatedness-driven similarity decay across generations?), but with three cheap scalar shape descriptors (area, eccentricity, solidity, via `skimage.measure.regionprops_table`) instead of CAJAL's GW distance matrix - no CAJAL run at all, which is cheap enough to afford an entire available timecourse and population for both `naive` and `vem_1uM` at once.
 
+### [`vem_founder_cajal_fate`](analyses/08_vem_founder_cajal_fate/README.md)
+
+Runs CAJAL on every `vem_1uM` founder (frame 1, full population, no sampling budget - `vem_1uM`'s own day0_frame is 1, so every founder already has a single resolved fate subclass). Builds a continuous 2D-binned heatmap of fate over the UMAP embedding, and a nearest-neighbor fate-consistency permutation test directly on the CAJAL GW distance matrix - a LOCAL complement to `vem_pretreatment`'s own GLOBAL predetermination result.
+
 ---
 
 ## Directory structure
@@ -62,6 +66,7 @@ drug_response_morphology/
 │   ├── classify.py                    # m_label/k_label -> subclass (scheme passed in by each analysis's own config.py)
 │   ├── load_data.py                   # merges embedding coordinates / distance-matrix labels with metadata; exports a notebook's combined plot_data.csv
 │   ├── density_plots.py               # shared KDE-over-embedding plotting (hard-label and weighted), PNG/SVG/GIF export
+│   ├── fate_heatmap.py                # continuous 2D-binned (rectangular-grid) fate heatmap over an embedding - fraction-per-fate and dominant-fate panels
 │   ├── representative_shapes.py       # k-means regions over an embedding (visual grouping) + each region's real-distance medoid cell shape
 │   ├── morphology_predicts_fate.py    # KNN prediction of a per-cell mixture from real (GW) morphological distance + permutation test
 │   ├── lineage_fate.py                # frame-1 lineage -> day-0 fate-mixture percentages (from a lineage_frame{N}_to_frame1.mat mapping)
@@ -109,12 +114,21 @@ drug_response_morphology/
 │   │   ├── slurm_submit.sh
 │   │   ├── notebooks/
 │   │   └── output/                    # generated (gitignored)
-│   └── 06_basic_shape_features/       # EXPLORATORY - may or may not be kept, see its own README
+│   ├── 06_basic_shape_features/       # EXPLORATORY - may or may not be kept, see its own README
+│   │   ├── README.md
+│   │   ├── main.py                    # no CAJAL at all - regionprops_table shape features, every condition's full timecourse
+│   │   ├── config.py                  # three conditions (vem_1uM_144hrsbefore, naive, vem_1uM), each its own role, paths
+│   │   ├── slurm_submit.sh
+│   │   ├── notebooks/
+│   │   └── output/                    # generated (gitignored)
+│   └── 08_vem_founder_cajal_fate/
 │       ├── README.md
-│       ├── main.py                    # no CAJAL at all - regionprops_table shape features, every condition's full timecourse
-│       ├── config.py                  # three conditions (vem_1uM_144hrsbefore, naive, vem_1uM), each its own role, paths
+│       ├── main.py                    # founders-only CAJAL run (vem_1uM, frame 1, no sampling budget), UMAP only (no PHATE)
+│       ├── config.py                  # condition/frame, classification scheme, CAJAL/UMAP params, heatmap + permutation-test params
+│       ├── select_cells.py            # select_founders(): every has_mask=True frame-1 cell, no sampling
+│       ├── fate_mixture.py            # one_hot_mixture(): single hard subclass -> knn_prediction_permutation_test's mixture-matrix shape
 │       ├── slurm_submit.sh
-│       ├── notebooks/
+│       ├── notebooks/                 # 01_fate_heatmap.ipynb, 02_nn_fate_consistency_permutation_test.ipynb
 │       └── output/                    # generated (gitignored)
 ├── tests/
 │   ├── process_imaging_data/          # tests for process_imaging_data/
@@ -123,7 +137,8 @@ drug_response_morphology/
 │       ├── 01_naive_vs_vem/
 │       ├── 02_multi_drug_comparison/
 │       ├── 04_vem_144hr_lineage_relatedness/
-│       └── 05_vem_full_timecourse/
+│       ├── 05_vem_full_timecourse/
+│       └── 08_vem_founder_cajal_fate/
 └── environment.yml                    # shared across every analysis and process_imaging_data
 ```
 
