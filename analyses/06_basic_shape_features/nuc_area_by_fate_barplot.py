@@ -14,6 +14,7 @@ import config
 config.OUTPUT_DIR = os.path.join(THIS_DIR, config.OUTPUT_DIR)
 
 from shared.classify import classify_subclass, resolve_prolif_k_labels
+from shared.lineage_tree import build_segments
 
 FATE_ORDER = ['dying', 'persisting', 'slow_prolif', 'fast_prolif']
 CONDITIONS = ['naive', 'vem_1uM']
@@ -24,6 +25,11 @@ for condition in CONDITIONS:
 
     shape_features = pd.read_csv(config.shape_features_csv_path(condition))
     nuc_features = shape_features[shape_features['modality'] == 'nuc']
+    area_by_frame_pixel = nuc_features.set_index(['frame', 'pixel_id'])['area']
+    assert area_by_frame_pixel.index.is_unique, (
+        f"{condition}: nuc_features has more than one row for some (frame, pixel_id) - "
+        f"expected exactly one nuc-modality row per tracked cell per frame"
+    )
 
     full_metadata = pd.read_csv(config.metadata_csv_path(drug))
     slow_k_labels, fast_k_labels = resolve_prolif_k_labels(config.PROLIF_K_LABELS_BY_CONDITION, condition)
@@ -31,19 +37,39 @@ for condition in CONDITIONS:
         full_metadata, dying_m_label=config.DYING_M_LABEL, persisting_m_label=config.PERSISTING_M_LABEL,
         prolif_m_label=config.PROLIF_M_LABEL, slow_k_labels=slow_k_labels, fast_k_labels=fast_k_labels,
     ))
+    subclass_by_frame_pixel = full_metadata.set_index(['frame', 'pixel_id'])['subclass']
 
-    # one row per cell's own RESOLVED fate (every frame that cell was
-    # ever seen at shares the same subclass, since it's a per-lineage,
-    # not per-frame, label here - day0_frame=1 means every tracked cell
-    # already has it) - merge nuc area in on (frame, pixel_id)
-    merged = nuc_features.merge(
-        full_metadata[['frame', 'pixel_id', 'subclass']], on=['frame', 'pixel_id'], how='inner',
-    )
-    merged = merged.dropna(subset=['subclass'])
-    merged['condition'] = condition
-    rows.append(merged[['condition', 'subclass', 'area']])
+    # the raw per-frame rows above are NOT independent observations: the
+    # same physical nucleus is tracked across many consecutive frames, so
+    # treating each (cell, frame) row as its own sample massively
+    # understates the real uncertainty (and inflates `count` to
+    # meaningless hundred-thousands). The correct unit of replication
+    # here is a SEGMENT - one physical cell's own uninterrupted lifetime
+    # between divisions (shared.lineage_tree.build_segments, the same
+    # abstraction every other relatedness/CV analysis in this repo
+    # already uses for exactly this reason) - one area value (this
+    # segment's own mean across whichever of its frames have a valid nuc
+    # mask) and one fate label per segment, not per frame.
+    segments = build_segments(full_metadata)
+    for segment in segments:
+        areas = [area_by_frame_pixel.get((frame, pixel_id)) for frame, pixel_id in segment.observations]
+        areas = [a for a in areas if a is not None]
+        if not areas:
+            continue   # this segment's nucleus mask never extracted at any of its own frames
 
-all_rows = pd.concat(rows, ignore_index=True)
+        subclasses = {subclass_by_frame_pixel.get((frame, pixel_id)) for frame, pixel_id in segment.observations}
+        subclasses.discard(None)
+        assert len(subclasses) <= 1, (
+            f"{condition} lin_id {segment.lin_id}: this single segment's own observations carry "
+            f"more than one distinct subclass ({subclasses}) - a segment is one physical cell's "
+            f"uninterrupted lifetime, so its fate label should never change mid-segment"
+        )
+        if not subclasses:
+            continue   # never resolved (e.g. this segment is entirely before day0)
+
+        rows.append({'condition': condition, 'subclass': next(iter(subclasses)), 'area': sum(areas) / len(areas)})
+
+all_rows = pd.DataFrame(rows)
 
 summary = all_rows.groupby(['condition', 'subclass'])['area'].agg(['mean', 'sem', 'count']).reset_index()
 print(summary.to_string(index=False))
