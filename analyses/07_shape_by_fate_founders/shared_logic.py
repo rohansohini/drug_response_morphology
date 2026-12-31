@@ -75,13 +75,19 @@ def founder_level_values_from_data(full_metadata: pd.DataFrame, shape_features: 
     ))
     # pixel_id isn't guaranteed unique within a frame for a row whose own
     # mask was ambiguous (build_masks.py's 'pixel_dup' failure reason) -
-    # such a row never has a usable, attributable feature value anyway
-    # (it's never in shape_features either, which is extracted straight
-    # from the mask), so restricting to has_mask=True here only drops
-    # rows that couldn't contribute a value regardless. This restriction
-    # must happen BEFORE building subclass_by_frame_pixel, not after -
-    # a pixel_dup collision is exactly what would otherwise make that
-    # lookup non-unique.
+    # restricting to has_mask=True here is what keeps this lookup
+    # unique. Note this does NOT mean such a row's own (frame, pixel_id)
+    # is absent from shape_features: regionprops_table extracts one row
+    # per REGION in the image, with no notion of which track that
+    # region "belongs" to, so a pixel_dup collision's own key very much
+    # DOES have a real, extracted value sitting at it - just one that
+    # belongs to whichever OTHER lineage's row legitimately owns that
+    # region. See valid_own_row below (keyed by lin_id too, not just
+    # (frame, pixel_id)) for how a has_mask=False row's own founder is
+    # kept from silently inheriting that other lineage's value/subclass.
+    # This restriction must happen BEFORE building subclass_by_frame_pixel,
+    # not after - a pixel_dup collision is exactly what would otherwise
+    # make that lookup non-unique.
     subclass_lookup = full_metadata[full_metadata['has_mask']]
     subclass_by_frame_pixel = subclass_lookup.set_index(['frame', 'pixel_id'])['subclass']
     assert subclass_by_frame_pixel.index.is_unique, (
@@ -101,6 +107,29 @@ def founder_level_values_from_data(full_metadata: pd.DataFrame, shape_features: 
     for segment in segments:
         segments_by_lin_id.setdefault(segment.lin_id, []).append(segment)
 
+    # value_by_frame_pixel/subclass_by_frame_pixel are keyed purely by
+    # (frame, pixel_id), not by lin_id, because shape_features extracts
+    # one row per REGION (regionprops_table doesn't know about tracks at
+    # all), so a pixel_dup ambiguity - two DIFFERENT lin_id's rows both
+    # claiming the same (frame, pixel_id), exactly one of which (if
+    # either) actually owns that region - still leaves a real,
+    # extracted value sitting at that key. build_segments never filters
+    # on has_mask, so the has_mask=False "loser" row of such a
+    # collision still forms its own, phantom founder segment - which
+    # would otherwise silently inherit the OTHER lineage's own real
+    # value and subclass via that shared key, fabricating a duplicate
+    # data point (or worse, misattributing the wrong subclass, if the
+    # two rows' own m_label/k_label differ) out of one real
+    # measurement. Checking each observation against its OWN row's
+    # has_mask status - keyed by (lin_id, frame, pixel_id), not just
+    # (frame, pixel_id) - excludes exactly that phantom founder's own
+    # observations while leaving the real founder's identical-looking
+    # (frame, pixel_id) key untouched.
+    valid_own_row = set(
+        full_metadata.loc[full_metadata['has_mask'], ['lin_id', 'frame', 'pixel_id']]
+        .itertuples(index=False, name=None)
+    )
+
     rows = []
     for lin_id, lin_segments in segments_by_lin_id.items():
         root_segments = [s for s in lin_segments if s.parent is None]
@@ -108,12 +137,17 @@ def founder_level_values_from_data(full_metadata: pd.DataFrame, shape_features: 
             continue   # shouldn't happen (every tree has at least one root), but skip rather than crash
         founder = min(root_segments, key=lambda s: min(frame for frame, _ in s.observations))
 
-        values = [value_by_frame_pixel.get((frame, pixel_id)) for frame, pixel_id in founder.observations]
+        own_observations = [
+            (frame, pixel_id) for frame, pixel_id in founder.observations
+            if (lin_id, frame, pixel_id) in valid_own_row
+        ]
+
+        values = [value_by_frame_pixel.get((frame, pixel_id)) for frame, pixel_id in own_observations]
         values = [v for v in values if v is not None]
         if not values:
             continue   # this founder's own mask never extracted at any of its own frames
 
-        subclasses = {subclass_by_frame_pixel.get((frame, pixel_id)) for frame, pixel_id in founder.observations}
+        subclasses = {subclass_by_frame_pixel.get((frame, pixel_id)) for frame, pixel_id in own_observations}
         subclasses.discard(None)
         assert len(subclasses) <= 1, (
             f"lin_id {lin_id}: this founder segment's own observations carry more than one "

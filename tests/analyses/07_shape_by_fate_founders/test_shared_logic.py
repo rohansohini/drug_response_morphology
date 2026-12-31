@@ -130,23 +130,20 @@ def test_founder_selection_and_averaging_nuc_eccentricity():
         metadata, shape_features, modality='nuc', feature='eccentricity', **classify_kwargs())
     by_subclass_and_value = {(row.subclass, round(row.value, 10)) for row in founders.itertuples()}
 
-    # 5, not 4: lin_id 5's own row (has_mask=False) still forms its own
-    # one-row segment (build_segments never filters on has_mask - same
-    # as the original, hand-verified scripts) at the SAME (frame=1,
-    # pixel_id=41) key lin_id 4's real cell owns. value_by_frame_pixel/
-    # subclass_by_frame_pixel are keyed purely by (frame, pixel_id), not
-    # by lin_id, so lin_id 5's founder correctly (if confusingly)
-    # resolves to lin_id 4's own real value/subclass too - a second,
-    # redundant founder row with the identical (subclass, value) pair.
-    # This is exactly the real-world ambiguity a pixel_dup collision
-    # creates (this repo's own upstream tracking can genuinely attribute
-    # the same ambiguous mask label to two different candidate lineages
-    # in one frame) - not a bug in founder_level_values_from_data to
-    # paper over, and not what the has_mask=True restriction is actually
-    # protecting against (see test_duplicate_has_mask_true_rows_at_the_same_cell_raise
-    # below for that: a GENUINE collision between two has_mask=True rows,
-    # which must raise rather than resolve silently).
-    assert len(founders) == 5, f"expected 5 founders (lin_id 1-4 plus lin_id 5's own redundant one), got {len(founders)}:\n{founders}"
+    # 4, not 5: lin_id 5's own row (has_mask=False) still forms its own
+    # one-row segment (build_segments never filters on has_mask), at
+    # the SAME (frame=1, pixel_id=41) key lin_id 4's real cell owns.
+    # value_by_frame_pixel/subclass_by_frame_pixel are keyed purely by
+    # (frame, pixel_id), not by lin_id, so WITHOUT the valid_own_row
+    # check, lin_id 5's founder would silently inherit lin_id 4's own
+    # real value/subclass too - fabricating a second, duplicate founder
+    # out of one real measurement (an earlier version of this function
+    # did exactly that; this test originally documented it as
+    # "expected" before the bug was caught and fixed). lin_id 5's own
+    # row has has_mask=False, so valid_own_row correctly excludes it -
+    # it contributes zero usable observations and so no founder row at
+    # all, leaving exactly lin_id 1-4's own 4 founders.
+    assert len(founders) == 4, f"expected 4 founders (lin_id 1-4; lin_id 5 has zero valid observations), got {len(founders)}:\n{founders}"
     assert ('dying', round(0.7, 10)) in by_subclass_and_value, "lin_id 1: no-division founder's own mean eccentricity"
     assert ('fast_prolif', round(0.3, 10)) in by_subclass_and_value, (
         "lin_id 2: the ROOT's own mean eccentricity (0.3) must be used, never the daughters' (0.99)"
@@ -162,6 +159,33 @@ def test_founder_selection_and_averaging_nuc_eccentricity():
     print("PASS: founder_level_values_from_data picks exactly the right founder segment, value, and "
           "subclass for a non-dividing lineage, a dividing lineage, a tracking-gap-orphaned fragment, "
           "and a pixel_dup-style ambiguous duplicate key")
+
+
+def test_pixel_dup_phantom_founder_does_not_borrow_another_lineages_value():
+    # the same scenario as above, but isolated and made maximally
+    # damning: lin_id 5's own m_label differs from lin_id 4's (DYING vs
+    # PROLIF), so IF lin_id 5's phantom founder ever inherited lin_id
+    # 4's value via their shared (frame, pixel_id) key, it would show up
+    # as a 'dying' row carrying 'slow_prolif's own value (100.0, not
+    # 0.2) - a silent misattribution, not just a harmless duplicate.
+    metadata = make_metadata()
+    shape_features = make_shape_features()
+
+    founders = shared_logic.founder_level_values_from_data(
+        metadata, shape_features, modality='nuc', feature='eccentricity', **classify_kwargs())
+
+    dying_rows = founders[founders['subclass'] == 'dying']
+    assert len(dying_rows) == 1, (
+        f"lin_id 5 (has_mask=False, m_label=DYING) must contribute NO founder row at all - it has zero "
+        f"valid observations once its own row's has_mask=False is respected - so exactly lin_id 1's own "
+        f"'dying' founder should remain, got {len(dying_rows)}:\n{dying_rows}"
+    )
+    assert np.isclose(dying_rows['value'].iloc[0], 0.7), (
+        "the one remaining 'dying' founder must be lin_id 1's own (mean eccentricity 0.7), not a value "
+        "borrowed from lin_id 4's unrelated 'slow_prolif' cell (0.2) via the shared (frame, pixel_id) key"
+    )
+    print("PASS: a pixel_dup phantom founder (has_mask=False) contributes zero rows, rather than silently "
+          "inheriting another lineage's own value/subclass through their shared (frame, pixel_id) key")
 
 
 def test_modality_selection_reads_the_right_column_source():
@@ -361,6 +385,7 @@ def test_format_table_aligns_columns_and_applies_formatters():
 
 if __name__ == '__main__':
     test_founder_selection_and_averaging_nuc_eccentricity()
+    test_pixel_dup_phantom_founder_does_not_borrow_another_lineages_value()
     test_modality_selection_reads_the_right_column_source()
     test_feature_selection_reads_the_right_column()
     test_duplicate_has_mask_true_rows_at_the_same_cell_raise()
