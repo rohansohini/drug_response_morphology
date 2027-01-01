@@ -260,6 +260,14 @@ Every condition currently uses the same placeholder values:
 | `slow_prolif` | `m_label == 3` and `k_label` in {1, 2} |
 | `fast_prolif` | `m_label == 3` and `k_label` in {3, 4, 5, 6} |
 
+This table is `naive`/`vem_1uM`'s own split, shown as an example - it is
+NOT universal. Several conditions use a different slow/fast boundary (e.g.
+`vem_1uM_repeat` is `{'slow': [1, 2, 3], 'fast': [4, 5, 6]}` - cluster 3
+switches sides between the original and repeat run). Always read the
+actual split for the condition you're using from
+`PROLIF_K_LABELS_BY_CONDITION` in `process_imaging_data/config.py` rather
+than assuming this table applies.
+
 What the upstream k-means clusters (`k_label` 1-6) actually represent, and why 1-2 means "slow" vs. 3-6 "fast" for a given condition, isn't derivable from either this repo or `process_imaging_data`. That's domain knowledge from whoever set up that condition's own clustering, and should be confirmed per condition before trusting a result that depends on slow vs. fast proliferator classification.
 
 ---

@@ -147,6 +147,40 @@ exact mechanism if you touch founder-selection logic anywhere.
   `N_PERMUTATIONS=10000` are untuned defaults, flagged for reconsideration
   once the real founder count/spread is visible.
 
+## Two confounds surfaced by a comprehension check, worth knowing
+
+A fresh session quizzed on this handoff independently caught two real
+issues neither this doc nor the analysis-07 build process had flagged
+clearly:
+
+- **`fast_prolif`/`slow_prolif` cluster IDs are not comparable between
+  `vem_1uM` and `vem_1uM_repeat`.** `PROLIF_K_LABELS_BY_CONDITION` in
+  `process_imaging_data/config.py` gives `vem_1uM` a
+  `{'slow': [1,2], 'fast': [3,4,5,6]}` split but `vem_1uM_repeat`
+  `{'slow': [1,2,3], 'fast': [4,5,6]}` - cluster 3 switches sides. This is
+  intentional (k-means is refit independently per run, so cluster IDs
+  aren't meaningfully comparable across fits), but it means the "fast
+  proliferator" label isn't even the same operational definition between
+  the two experiments. This directly weakens (without necessarily
+  refuting) the "vem_1uM fast_prolif founders grow under drug, but this
+  doesn't clearly replicate" finding from analysis 07's real Quest run -
+  the repeat's collapse to n=12 and failed replication could partly be a
+  relabeling artifact rather than a real absence of the effect. The
+  root README's own example table for this split was also misleadingly
+  unqualified (fixed - it now says explicitly that it's `naive`/`vem_1uM`
+  only, not universal).
+- **Analysis 07's founder values conflate baseline and early-response
+  shape for `vem_1uM`.** `shared_logic.py`'s `founder_level_values_from_data`
+  averages a founder's feature value across every frame of its own root
+  segment. Since `vem_1uM`'s `day0_frame == 1` (frame 1 is literally when
+  the drug is added), that average can blend true pre-drug baseline shape
+  with shape from however many subsequent frames the founder survives
+  before first dividing. That means analysis 07 does NOT cleanly
+  distinguish "is fate predetermined at baseline" from "how does shape
+  change in early response to the drug" - those are two different
+  questions, and only the pre-treatment analyses (03) that image before
+  day 0 test the predetermination question cleanly.
+
 ## Pending / open threads
 
 1. Analysis 08 needs an actual run on Quest: `cd
